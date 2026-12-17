@@ -4,7 +4,7 @@ import { Game } from './engine.js';
 import { DEFAULT_MAP, validMap } from './maps.js';
 
 const code = () => randomBytes(3).toString('hex').toUpperCase();
-const snapshot = game => Object.fromEntries(['time','left','state','mapId','map','players','bombs','flames','items','winner','events'].map(k => [k,game[k]]));
+const snapshot = game => Object.fromEntries(['time','left','state','mapId','map','players','bombs','flames','items','mountCrates','winner','events'].map(k => [k,game[k]]));
 const characters = [0,1,2,3];
 const freeCharacters = room => characters.filter(id=>!room.members.some(member=>member.character===id));
 
@@ -110,7 +110,7 @@ export function multiplayer() {
         if(body.dir===null)member.dir=null;
         else if(Array.isArray(body.dir)&&body.dir.length===2&&[[0,1],[0,-1],[1,0],[-1,0]].some(d=>d[0]===body.dir[0]&&d[1]===body.dir[1]))member.dir=body.dir;
         member.fallback=Array.isArray(body.fallback)&&body.fallback.length===2&&[[0,1],[0,-1],[1,0],[-1,0]].some(d=>d[0]===body.fallback[0]&&d[1]===body.fallback[1])?body.fallback:null;
-        if(body.place===true&&room.phase==='playing')room.game.place(room.game.players[member.id]);
+        if(body.place===true&&room.phase==='playing')room.game.place(room.game.players[member.id],member.dir??undefined);
         break;
       case '/api/character':
         if(room.phase==='playing'){reply(409,{error:'캐릭터는 경기 전후에 변경할 수 있어요.'});return true;}
