@@ -8,3 +8,10 @@ test('expired trap ends human match',()=>{const g=arena();g.players[0].trapped=.
 test('item caps upgrades',()=>{const g=arena(),p=g.players[0];p.range=8;g.items=[{x:1,y:1,type:1}];g.collect(p);assert.equal(p.range,8);assert.equal(g.items.length,0);});
 test('bot escapes bomb footprint',()=>{const g=arena(),p=g.players[1];p.x=5;p.y=5;g.place(p);assert(g.escape(p,g.danger()));g.bot(p);assert.notDeepEqual([p.x,p.y],[5,5]);});
 test('full matches end with valid positions',()=>{for(let run=0;run<4;run++){const g=new Game(()=>.4);g.start();for(let n=0;n<6000&&g.state==='playing';n++){g.tick(.04);for(const p of g.players)if(p.alive)assert.equal(g.map[p.y][p.x],0);}assert.equal(g.state,'ended');}});
+
+test('balloon stays intact before two seconds and bursts at two seconds',()=>{
+ const g=arena();g.humans=new Set([0,1,2,3]);g.place(g.players[0]);
+ assert.equal(g.bombs[0].at,2);
+ g.tick(1.999);assert.equal(g.bombs.length,1);assert.equal(g.flames.length,0);
+ g.tick(.001);assert.equal(g.bombs.length,0);assert(g.flames.length>0);
+});
