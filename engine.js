@@ -1,6 +1,8 @@
 import {DEFAULT_MAP,MAPS,terrainAt,validMap} from './maps.js';
 
 export const W=13,H=11,DIRS=[[0,-1],[1,0],[0,1],[-1,0]];
+export const validDirection=dir=>Array.isArray(dir)&&dir.length===2&&DIRS.some(([x,y])=>dir[0]===x&&dir[1]===y);
+export const MAX_PENDING_COMMANDS=16;
 export const ESCAPE_LIMIT=2,ESCAPE_TAPS=6;
 export const DEFAULT_TRAP_DURATION=2;
 export const DEFAULT_DIFFICULTY='normal';

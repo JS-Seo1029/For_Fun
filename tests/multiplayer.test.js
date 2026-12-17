@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {multiplayer} from '../multiplayer.js';
 import {Game} from '../engine.js';
+import {Network} from '../network.js';
 
 test('room lifecycle, auth, shared state, input, capacity and host migration',{timeout:10000},async t=>{
  const multi=multiplayer();
@@ -51,6 +52,26 @@ test('room lifecycle, auth, shared state, input, capacity and host migration',{t
  assert.equal((await post('map',{token:a.token,mapId:'moonhouse'})).status,409);
  assert.equal((await post('character',{token:a.token,character:0})).status,409);
  assert.equal((await post('join',{code:a.code})).status,409);
+ const round=playing.round;
+ const firstStep={id:1,kind:'move',dir:[0,1],from:[11,1]};
+ const secondStep={id:2,kind:'move',dir:[0,1],from:[11,2]};
+ const placement={id:3,kind:'place',dir:null};
+ await post('input',{token:c.token,round,commands:[secondStep,placement]});
+ const before=await sa.next(s=>s.game.time>=playing.game.time+.12);
+ assert.equal(before.game.players[c.id].y,1);
+ assert.equal(before.members.find(m=>m.id===c.id).ack,0);
+ await post('input',{token:c.token,round,commands:[firstStep,secondStep,placement]});
+ const ordered=await sa.next(s=>s.members.find(m=>m.id===c.id).ack===3);
+ assert.equal(ordered.game.players[c.id].y,3);
+ assert(ordered.game.bombs.some(b=>b.owner===c.id&&b.x===11&&b.y===3));
+ await post('input',{token:c.token,round,commands:[firstStep,secondStep,placement]});
+ await post('input',{token:c.token,round:round-1,commands:[{id:4,kind:'move',dir:[0,1],from:[11,3]}]});
+ const still=await sa.next(s=>s.game.time>=ordered.game.time+.22);
+ assert.equal(still.game.players[c.id].y,3);
+ assert.equal(still.members.find(m=>m.id===c.id).ack,3);
+ await post('input',{token:c.token,round,commands:[{id:4,kind:'move',dir:[0,1],from:[11,2]}]});
+ const corrected=await sa.next(s=>s.members.find(m=>m.id===c.id).ack===4);
+ assert.equal(corrected.game.players[c.id].y,3);
  await post('input',{token:b.token,dir:[-1,0],place:true,seq:1});
  const moved=await sb.next(s=>s.game.players[1].x===10);assert(moved.game.bombs.some(x=>x.owner===1));
  const shared=await sa.next(s=>s.game.players[1].x===10);assert.equal(shared.game.players[1].y,9);
@@ -76,6 +97,29 @@ test('room lifecycle, auth, shared state, input, capacity and host migration',{t
  const migrated=await sb.next(s=>s.host===1);assert.equal(migrated.members.length,3);
  await post('leave',{token:b.token});await post('leave',{token:c.token});await post('leave',{token:d.token});
  assert.equal((await post('join',{code:a.code})).status,404);
+});
+
+test('online movement renders pending steps immediately and reconciles without moving twice',()=>{
+ const net=new Network(()=>{},()=>{}),game=new Game(()=>.99);
+ game.start('pinwheel');const player=game.players[0];
+ net.id=0;net.token='local';net.flush=()=>{};
+ const sync=ack=>net.sync({round:1,phase:'playing',members:[{id:0,ack}]});
+ sync(0);
+ assert(net.move(player,[0,1]));
+ const next=net.predictedPlayer(game,player);
+ assert.equal(next.y,2);assert.equal(player.y,1);
+ assert(net.move(next,[0,1]));
+ assert.equal(net.predictedPlayer(game,player).y,3);
+ assert(game.move(player,0,1));sync(1);
+ assert.equal(net.predictedPlayer(game,player).y,3);
+ game.map[3][1]=2;
+ assert.equal(net.predictedPlayer(game,player).y,2);
+ sync(2);
+ assert.equal(net.pending.length,0);
+ assert.equal(net.predictedPlayer(game,player).y,2);
+ net.move(player,[0,1]);
+ net.sync({round:2,phase:'playing',members:[{id:0,ack:0}]});
+ assert.equal(net.pending.length,0);assert.equal(net.commandId,0);
 });
 
 test('multiplayer continues after player zero loses; connected humans do not become bots',()=>{

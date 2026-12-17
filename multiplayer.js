@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { Game, validDifficulty } from './engine.js';
+import { Game, H, W, MAX_PENDING_COMMANDS, validDifficulty, validDirection } from './engine.js';
 import { DEFAULT_MAP, validMap } from './maps.js';
 
 const code = () => randomBytes(3).toString('hex').toUpperCase();
@@ -18,6 +18,19 @@ function assignCharacters(room) {
   }
 }
 
+function applyCommands(room,member) {
+  const game=room.game,player=game.players[member.id];
+  while(member.commands.has(member.ack+1)){
+    const command=member.commands.get(member.ack+1);
+    const movement=command.kind==='move';
+    const matched=movement&&player.x===command.from[0]&&player.y===command.from[1];
+    if(matched&&player.alive&&!player.trapped&&game.time<player.next)break;
+    member.commands.delete(++member.ack);
+    if(matched)game.move(player,...command.dir);
+    else if(!movement)game.place(player,command.dir??undefined);
+  }
+}
+
 export function multiplayer() {
   const rooms = new Map();
   const find = token => {
@@ -28,9 +41,9 @@ export function multiplayer() {
     return null;
   };
   function send(room) {
-    const data = JSON.stringify({code:room.code,host:room.host,phase:room.phase,mapId:room.mapId,members:room.members.map(m=>({id:m.id,character:m.character})),game:snapshot(room.game)});
+    const data = JSON.stringify({code:room.code,host:room.host,phase:room.phase,mapId:room.mapId,round:room.round,members:room.members.map(m=>({id:m.id,character:m.character,ack:m.ack})),game:snapshot(room.game)});
     for (const m of room.members) {
-      if (m.stream && !m.stream.destroyed && m.stream.writableLength < 128_000) m.stream.write(`data: ${data}\n\n`);
+      if (m.stream && !m.stream.destroyed && !m.stream.writableNeedDrain && m.stream.writableLength<4096) m.stream.write(`data: ${data}\n\n`);
     }
     room.game.events=[];
   }
@@ -51,7 +64,9 @@ export function multiplayer() {
     for (const room of rooms.values()) {
       for (const m of [...room.members]) {
         if (Date.now()-m.seen>15_000) {remove(room,m);continue;}
-        if (room.phase==='playing' && Date.now()-m.seen<1200 && m.dir) {const p=room.game.players[m.id];if(!room.game.move(p,...m.dir)&&m.fallback)room.game.move(p,...m.fallback);}
+        if(room.phase!=='playing')continue;
+        if(m.commands.size)applyCommands(room,m);
+        if(Date.now()-m.seen<1200&&m.dir)room.game.move(room.game.players[m.id],...m.dir);
       }
       if (room.phase==='playing') {
         room.game.tick(dt);
@@ -69,6 +84,7 @@ export function multiplayer() {
       const found=find(url.searchParams.get('token'));
       if(!found){reply(401,{error:'방 연결이 만료됐어요. 다시 입장해 주세요.'});return true;}
       const {room,member}=found;member.stream?.end();member.seen=Date.now();
+      res.socket?.setNoDelay(true);
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
       res.write(': connected\n\n');member.stream=res;
       req.on('close',()=>{if(member.stream===res)member.stream=null;});send(room);return true;
@@ -87,7 +103,7 @@ export function multiplayer() {
         if(body.difficulty!==undefined&&!validDifficulty(body.difficulty)){reply(400,{error:'봇 난이도를 다시 선택해 주세요.'});return true;}
         if(rooms.size>=100){reply(503,{error:'지금은 방이 가득 찼어요.'});return true;}
         let id;do{id=code();}while(rooms.has(id));
-        room={code:id,host:0,phase:'lobby',mapId:body.mapId??DEFAULT_MAP,members:[],game:new Game()};
+        room={code:id,host:0,phase:'lobby',mapId:body.mapId??DEFAULT_MAP,round:0,members:[],game:new Game()};
         room.game.reset(room.mapId);
         if(body.difficulty!==undefined)room.game.difficulty=body.difficulty;
         room.game.multiplayer=true;rooms.set(id,room);
@@ -98,7 +114,7 @@ export function multiplayer() {
       const id=characters.find(id=>!room.members.some(m=>m.id===id));
       const available=freeCharacters(room);
       const preferred=body.character??id;
-      const member={id,character:available.includes(preferred)?preferred:available[0],token:randomBytes(24).toString('hex'),seen:Date.now(),dir:null,actions:0,window:Date.now()};
+      const member={id,character:available.includes(preferred)?preferred:available[0],token:randomBytes(24).toString('hex'),seen:Date.now(),dir:null,ack:0,commands:new Map(),actions:0,window:Date.now()};
       room.members.push(member);assignCharacters(room);room.game.humans=new Set(room.members.map(m=>m.id));
       reply(200,{token:member.token,id,code:room.code});send(room);return true;
     }
@@ -109,10 +125,25 @@ export function multiplayer() {
     if(++member.actions>80){reply(429,{error:'입력이 너무 빨라요.'});return true;}
     switch(url.pathname) {
       case '/api/input':
+        if(Array.isArray(body.commands)){
+          if(room.phase!=='playing'||body.round!==room.round)break;
+          if(body.commands.length>MAX_PENDING_COMMANDS||body.commands.some(command=>
+            !command||!Number.isSafeInteger(command.id)||command.id<1||
+            !(command.kind==='move'&&validDirection(command.dir)&&Array.isArray(command.from)&&command.from.length===2&&
+                command.from.every(Number.isInteger)&&command.from[0]>=0&&command.from[0]<W&&command.from[1]>=0&&command.from[1]<H||
+              command.kind==='place'&&(command.dir===null||validDirection(command.dir))))){
+            reply(400,{error:'잘못된 조작 입력'});return true;
+          }
+          member.dir=null;
+          for(const command of body.commands){
+            if(command.id<=member.ack||command.id>member.ack+MAX_PENDING_COMMANDS||member.commands.has(command.id))continue;
+            member.commands.set(command.id,command);
+          }
+          break;
+        }
         if(Number.isSafeInteger(body.seq)){if(body.seq<=(member.seq||0))break;member.seq=body.seq;}
         if(body.dir===null)member.dir=null;
-        else if(Array.isArray(body.dir)&&body.dir.length===2&&[[0,1],[0,-1],[1,0],[-1,0]].some(d=>d[0]===body.dir[0]&&d[1]===body.dir[1]))member.dir=body.dir;
-        member.fallback=Array.isArray(body.fallback)&&body.fallback.length===2&&[[0,1],[0,-1],[1,0],[-1,0]].some(d=>d[0]===body.fallback[0]&&d[1]===body.fallback[1])?body.fallback:null;
+        else if(validDirection(body.dir))member.dir=body.dir;
         if(body.place===true&&room.phase==='playing')room.game.place(room.game.players[member.id],member.dir??undefined);
         break;
       case '/api/character':
@@ -141,7 +172,8 @@ export function multiplayer() {
         if(member.id!==room.host){reply(403,{error:'방장만 시작할 수 있어요.'});return true;}
         if(room.phase==='playing'){reply(409,{error:'아직 경기가 진행 중이에요.'});return true;}
         room.game.start(room.mapId);room.game.multiplayer=true;room.game.humans=new Set(room.members.map(m=>m.id));
-        room.phase='playing';for(const m of room.members){m.dir=null;m.fallback=null;}
+        room.phase='playing';room.round++;
+        for(const m of room.members){m.dir=null;m.ack=0;m.commands.clear();}
         assignCharacters(room);break;
       case '/api/leave':remove(room,member);reply(200,{ok:true});return true;
       default:reply(404,{error:'알 수 없는 요청'});return true;

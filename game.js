@@ -4,8 +4,9 @@ import {CHARACTERS,drawCharacter,WalkEffects} from './characters.js';
 import {DEFAULT_MAP,MAPS,terrainAt} from './maps.js';
 const canvas=document.querySelector('#game'),ctx=canvas.getContext('2d'),g=new Game(),S=60,colors=['#42cdb0','#f2a864','#ed87a9','#8c9fea'];
 const $=s=>document.querySelector(s);let keys=new Set(),paused=false,sound=false,audio,last=0,renderDt=.016;
-let room=null,positions=new Map(),lastDir='';
+let room=null,positions=new Map(),tapDirection=null,nextLocalStep=0;
 const names=CHARACTERS.map(c=>c.name);
+function setText(node,value){if(node.textContent!==value)node.textContent=value;}
 const effects=new WalkEffects(),motionQuery=matchMedia('(prefers-reduced-motion: reduce)');
 let portraitId=-1;
 function portrait(id){if(portraitId===id)return;portraitId=id;const avatar=$('.avatar');avatar.replaceChildren();avatar.style.background='transparent';const icon=document.createElement('canvas');icon.width=112;icon.height=128;icon.style.cssText='width:56px;height:64px;margin:-8px -4px;';icon.setAttribute('aria-label',CHARACTERS[id].description);avatar.append(icon);drawCharacter(icon.getContext('2d'),id,56,74,{scale:1.7});}
@@ -189,7 +190,8 @@ function draw(){
  const animDt=active?renderDt:0,reduced=motionQuery.matches;
  if(reduced)effects.clear();
  effects.draw(ctx,animDt);
- for(const p of [...g.players].sort((a,b)=>a.y-b.y)){
+ const player=me(),displayPlayers=g.players.map(p=>p===player&&net.token?net.predictedPlayer(g,p):p);
+ for(const p of displayPlayers.sort((a,b)=>a.y-b.y)){
    if(!p.alive){
      if(p.eliminatedBy!=null&&!reduced){
        const v=positions.get(p.id)??{x:p.x,y:p.y};
@@ -232,7 +234,17 @@ function draw(){
  }
 
 }
-function ui(){const p=me();$('#timer').textContent=`${String(Math.floor(Math.ceil(g.left)/60)).padStart(2,'0')}:${String(Math.ceil(g.left%60)%60).padStart(2,'0')}`;$('#alive').textContent=g.players.filter(p=>p.alive).length+' PLAYERS';for(const [id,val]of [['capacity',p.capacity],['range',p.range],['speed',p.speed]])$('#'+id).innerHTML=String(val).padStart(2,'0')+' <small>/ '+(id==='range'?'08':'05')+'</small>';
+function ui(){
+ const p=me();
+ setText($('#timer'),`${String(Math.floor(Math.ceil(g.left)/60)).padStart(2,'0')}:${String(Math.ceil(g.left%60)%60).padStart(2,'0')}`);
+ setText($('#alive'),g.players.filter(p=>p.alive).length+' PLAYERS');
+ for(const [id,val] of [['capacity',p.capacity],['range',p.range],['speed',p.speed]]){
+   const stat=$('#'+id),value=String(val);
+   if(stat.dataset.value!==value){
+     stat.dataset.value=value;
+     stat.innerHTML=value.padStart(2,'0')+' <small>/ '+(id==='range'?'08':'05')+'</small>';
+   }
+ }
  const effect=g.state==='playing'?terrainAt(g.mapId,g.time):null;
  const terrainStatus=$('#terrain-status');
  terrainStatus.hidden=!effect;
@@ -258,17 +270,17 @@ function ui(){const p=me();$('#timer').textContent=`${String(Math.floor(Math.cei
 const newMapButton=$('#pause-new-map');
 const restartDialog=$('#restart-dialog');
 function readySolo(){
- paused=false;keys.clear();positions.clear();effects.clear();
+ paused=false;clearKeys();positions.clear();effects.clear();
  g.multiplayer=false;g.humans=undefined;g.difficulty=soloDifficulty;g.reset(soloMap);applySolo();choiceUI();mapUI();difficultyUI();
  $('#overlay').hidden=false;$('#overlay-title').textContent='준비됐나요?';
  $('#overlay-copy').textContent='맵을 고르고 새 경기를 시작하세요.';
  $('#pause').textContent='일시정지 Ⅱ';$('#start').disabled=false;$('#start').textContent='게임 시작 ↗';
  newMapButton.hidden=true;ui();
 }
-function start(){if(choosingMap||choosing||choosingDifficulty)return;if(net.token){net.request('start').catch(e=>$('#room-status').textContent=e.message);return;}g.difficulty=soloDifficulty;g.start(soloMap);applySolo();choiceUI();mapUI();difficultyUI();positions.clear();effects.clear();paused=false;keys.clear();$('#pause').textContent='일시정지 Ⅱ';$('#overlay').hidden=true;newMapButton.hidden=true;canvas.focus();ui();}
+function start(){if(choosingMap||choosing||choosingDifficulty)return;if(net.token){net.request('start').catch(e=>$('#room-status').textContent=e.message);return;}g.difficulty=soloDifficulty;g.start(soloMap);applySolo();choiceUI();mapUI();difficultyUI();positions.clear();effects.clear();paused=false;clearKeys();$('#pause').textContent='일시정지 Ⅱ';$('#overlay').hidden=true;newMapButton.hidden=true;canvas.focus();ui();}
 function pause(){
  if(net.token||g.state!=='playing')return;
- paused=!paused;keys.clear();$('#pause').textContent=paused?'계속하기 ▷':'일시정지 Ⅱ';
+ paused=!paused;clearKeys();$('#pause').textContent=paused?'계속하기 ▷':'일시정지 Ⅱ';
  $('#overlay').hidden=!paused;newMapButton.hidden=!paused;
  if(paused){
    $('#overlay-title').textContent='잠깐 쉬어가요';$('#overlay-copy').textContent='이어서 하거나 맵을 골라 새로 시작할 수 있어요.';
@@ -284,13 +296,54 @@ restartDialog.addEventListener('close',()=>{
  readySolo();mapSelect.focus();
 });
 $('#start').onclick=()=>{if(paused)pause();else start();};$('#restart').onclick=start;$('#pause').onclick=pause;$('#sound').onclick=()=>{sound=!sound;$('#sound').textContent='사운드 '+(sound?'ON':'OFF');$('#sound').setAttribute('aria-pressed',sound);if(sound)tone('item');};
-function down(key,repeat=false){if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','w','a','s','d'].includes(key)&&!repeat){keys.delete(key);keys.add(key);syncDirection();}if(key===' '&&!repeat&&!paused)(net.token?net.input(direction(),true):g.place(me(),direction()??undefined));if(key==='p'&&!repeat)pause();}
-window.addEventListener('keydown',e=>{if(restartDialog.open||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;if(e.target.tagName==='BUTTON'&&(e.key===' '||e.key==='Enter'))return;const k=e.key.length===1?e.key.toLowerCase():e.key;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(k))e.preventDefault();down(k,e.repeat);});window.addEventListener('keyup',e=>{keys.delete(e.key.length===1?e.key.toLowerCase():e.key);syncDirection();});window.addEventListener('blur',()=>{keys.clear();syncDirection();if(g.state==='playing'&&!paused)pause();});document.addEventListener('visibilitychange',()=>{if(document.hidden){keys.clear();syncDirection();}if(document.hidden&&g.state==='playing'&&!paused)pause();});
-for(const b of document.querySelectorAll('[data-key]')){b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);down(b.dataset.key);};b.onpointerup=b.onpointercancel=()=>{keys.delete(b.dataset.key);syncDirection();};}
-
 const directions={ArrowUp:[0,-1],w:[0,-1],ArrowDown:[0,1],s:[0,1],ArrowLeft:[-1,0],a:[-1,0],ArrowRight:[1,0],d:[1,0]};
-function direction(){return directions[[...keys].at(-1)]||null;}
-function syncDirection(){if(!net.token)return;const d=direction();net.fallback=directions[[...keys].at(-2)]||null;const key=JSON.stringify([d,net.fallback]);if(key!==lastDir){lastDir=key;net.input(d);}}
+function direction(){return directions[[...keys].at(-1)]??null;}
+function clearKeys(){keys.clear();tapDirection=null;}
+function releaseKey(key){
+ keys.delete(key);
+}
+function down(key,repeat=false){
+ if(repeat)return;
+ if(key==='p'){pause();return;}
+ if(paused||g.state!=='playing')return;
+ if(Object.hasOwn(directions,key)){
+   keys.delete(key);keys.add(key);
+   if(net.token){tapDirection=directions[key];moveOnline(performance.now());}
+ }
+ if(key===' '){
+   if(net.token){moveOnline(performance.now());net.place(direction());}
+   else g.place(me(),direction()??undefined);
+ }
+}
+const keyName=e=>e.key.length===1?e.key.toLowerCase():e.key;
+window.addEventListener('keydown',e=>{
+ if(restartDialog.open||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;
+ if(e.target.tagName==='BUTTON'&&(e.key===' '||e.key==='Enter'))return;
+ const key=keyName(e);
+ if(Object.hasOwn(directions,key)||key===' ')e.preventDefault();
+ down(key,e.repeat);
+});
+window.addEventListener('keyup',e=>releaseKey(keyName(e)));
+function loseFocus(){clearKeys();if(g.state==='playing'&&!paused&&!net.token)pause();}
+window.addEventListener('blur',loseFocus);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)loseFocus();});
+for(const b of document.querySelectorAll('[data-key]')){
+ b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);down(b.dataset.key);};
+ b.onpointerup=()=>releaseKey(b.dataset.key);
+ b.onpointercancel=b.onlostpointercapture=()=>{if(keys.has(b.dataset.key)){releaseKey(b.dataset.key);tapDirection=null;}};
+}
+function moveOnline(now){
+ const p=me();
+ if(!p.alive||p.trapped){tapDirection=null;return;}
+ const dir=tapDirection??direction();
+ if(!dir||now<nextLocalStep)return;
+ const predicted=net.predictedPlayer(g,p);
+ if(!g.walkable(predicted.x+dir[0],predicted.y+dir[1])){tapDirection=null;return;}
+ if(net.move(predicted,dir)){
+   tapDirection=null;
+   nextLocalStep=now+moveInterval(p)*1000;
+ }
+}
 function result(){
  const winner=net.token?g.winner:(g.won?0:null),won=winner===me().id;
  $('#overlay').hidden=false;$('#overlay-title').textContent=won?'정원의 챔피언!':'다시 한 번, 팡!';
@@ -299,25 +352,37 @@ function result(){
  $('#start').disabled=!!net.token&&room?.host!==net.id;choiceUI();mapUI();difficultyUI();
 }
 function receive(data){
- const was=g.state,previousMap=g.mapId;room=data;
- const {game}=data;Object.assign(g,game);paused=false;
- newMapButton.hidden=true;
- $('#room-status').textContent=`방 ${data.code} · ${data.members.length}/4명 · `+(data.phase==='lobby'?'방장이 시작하면 빈자리는 봇이 채워요.':data.phase==='ended'?'경기 종료 · 방장이 다음 경기를 시작할 수 있어요.':me().alive?'대결 중!':'탈락했어요. 남은 경기를 관전 중이에요.');
- $('.online').textContent='● ROOM '+data.code;$('.intro-note small').textContent=`플레이어 ${data.members.length}명 · 봇 ${4-data.members.length}명 · 3분 서바이벌`;
- $('#restart').disabled=data.phase==='playing'||data.host!==net.id;
- choiceUI();mapUI();difficultyUI();
- if(previousMap!==g.mapId)positions.clear();
- if(was!==game.state){positions.clear();effects.clear();keys.clear();lastDir='';if(game.state==='playing')canvas.focus();}
- if(data.phase==='lobby'){
-   $('#overlay').hidden=false;$('#overlay-title').textContent='방 '+data.code;$('#overlay-copy').textContent=`${data.members.length}명 입장 · 빈자리는 봇이 함께해요. 방 코드를 친구에게 알려주세요.`;
+ const previous=room,previousGame=previous?.game;
+ const {game}=data;room=data;Object.assign(g,game);paused=false;
+ const changedRound=!previous||previous.round!==data.round||previous.phase!==data.phase||previousGame.mapId!==game.mapId;
+ const changedHost=previous?.host!==data.host;
+ const changedMembers=!previous||previous.members.length!==data.members.length||data.members.some((m,i)=>
+   m.id!==previous.members[i].id||m.character!==previous.members[i].character);
+ setText($('#room-status'),`방 ${data.code} · ${data.members.length}/4명 · `+(data.phase==='lobby'?'방장이 시작하면 빈자리는 봇이 채워요.':data.phase==='ended'?'경기 종료 · 방장이 다음 경기를 시작할 수 있어요.':me().alive?'대결 중!':'탈락했어요. 남은 경기를 관전 중이에요.'));
+ if(changedRound||changedMembers){
+   setText($('.online'),'● ROOM '+data.code);
+   setText($('.intro-note small'),`플레이어 ${data.members.length}명 · 봇 ${4-data.members.length}명 · 3분 서바이벌`);
+   choiceUI();
+ }
+ if(changedRound||changedHost||previous.mapId!==data.mapId||previousGame.difficulty!==game.difficulty){
+   $('#restart').disabled=data.phase==='playing'||data.host!==net.id;
+   mapUI();difficultyUI();
+ }
+ if(changedRound){
+   newMapButton.hidden=true;positions.clear();effects.clear();clearKeys();nextLocalStep=0;
+   if(game.state==='playing')canvas.focus();
+ }
+ if(data.phase==='lobby'&&(changedRound||changedMembers||changedHost)){
+   $('#overlay').hidden=false;$('#overlay-title').textContent='방 '+data.code;
+   $('#overlay-copy').textContent=`${data.members.length}명 입장 · 빈자리는 봇이 함께해요. 방 코드를 친구에게 알려주세요.`;
    $('#start').textContent=data.host===net.id?'경기 시작 ↗':'방장의 시작을 기다리는 중';$('#start').disabled=data.host!==net.id;
- }else if(data.phase==='playing'){$('#overlay').hidden=true;$('#start').disabled=false;}
- else result();
+ }else if(data.phase==='playing'&&changedRound){$('#overlay').hidden=true;$('#start').disabled=false;}
+ else if(data.phase==='ended'&&(changedRound||changedHost))result();
  for(const e of g.events||[])tone(e);ui();
 }
 async function enter(code){
  $('#create-room').disabled=true;$('#join-form button').disabled=true;
- try{await net.join(code,selected,soloMap,soloDifficulty);mapUI();difficultyUI();$('#leave-room').hidden=false;$('#join-form').hidden=true;$('#create-room').hidden=true;$('#pause').disabled=true;$('#restart').textContent='다음 경기 ↻';keys.clear();positions.clear();effects.clear();}
+ try{await net.join(code,selected,soloMap,soloDifficulty);mapUI();difficultyUI();$('#leave-room').hidden=false;$('#join-form').hidden=true;$('#create-room').hidden=true;$('#pause').disabled=true;$('#restart').textContent='다음 경기 ↻';clearKeys();positions.clear();effects.clear();}
  catch(e){$('#room-status').textContent=e.message;}
  finally{$('#create-room').disabled=false;$('#join-form button').disabled=false;}
 }
@@ -329,12 +394,14 @@ $('#leave-room').onclick=async()=>{
  readySolo();
 };
 function frame(now){
- const dt=Math.min((now-last)/1000,.04);last=now;renderDt=dt;
- if(g.state==='playing'&&!paused&&!net.token){
-   const p=me();
-   // Keep the latest requested turn buffered, continuing along the held direction until it opens.
-   for(const key of [...keys].reverse()){const d=directions[key];if(d&&g.move(p,...d))break;}
-   g.tick(dt);for(const e of g.events)tone(e);g.events=[];ui();if(g.state==='ended')result();
+ const elapsed=(now-last)/1000;last=now;renderDt=Math.min(elapsed,.1);
+ if(g.state==='playing'&&!paused){
+   if(net.token)moveOnline(now);
+   else{
+     const p=me();
+     for(const key of [...keys].reverse()){const d=directions[key];if(d&&g.move(p,...d))break;}
+     g.tick(Math.min(elapsed,.04));for(const e of g.events)tone(e);g.events=[];ui();if(g.state==='ended')result();
+   }
  }
  draw();requestAnimationFrame(frame);
 }
