@@ -1,6 +1,7 @@
-import {Game,W,H} from './engine.js';
+import {Game,W,H,ESCAPE_LIMIT,ESCAPE_TAPS} from './engine.js';
 import {Network} from './network.js';
 import {CHARACTERS,drawCharacter,WalkEffects} from './characters.js';
+import {DEFAULT_MAP,MAPS} from './maps.js';
 const canvas=document.querySelector('#game'),ctx=canvas.getContext('2d'),g=new Game(),S=60,colors=['#42cdb0','#f2a864','#ed87a9','#8c9fea'];
 const $=s=>document.querySelector(s);let keys=new Set(),paused=false,sound=false,audio,last=0,renderDt=.016;
 let room=null,positions=new Map(),lastDir='';
@@ -13,24 +14,57 @@ const net=new Network(receive,message=>$('#room-status').textContent=message);
 const me=()=>g.players[net.token?net.id:0];
 const skin=p=>p.character??p.id;
 let selected=0,choosing=false;
+let soloMap=DEFAULT_MAP,choosingMap=false;
 try{const saved=Number(localStorage.getItem('bubble-character'));if(Number.isInteger(saved)&&saved>=0&&saved<4)selected=saved;}catch{}
 function remember(){try{localStorage.setItem('bubble-character',String(selected));}catch{}}
 function applySolo(){const order=[selected,...[0,1,2,3].filter(id=>id!==selected)];g.players.forEach((p,i)=>p.character=order[i]);}
 function choiceUI(){
  const locked=g.state==='playing';
- for(const b of document.querySelectorAll('.character-option')){b.disabled=locked||choosing;b.setAttribute('aria-pressed',String(Number(b.dataset.character)===skin(me())));}
- const c=CHARACTERS[skin(me())];$('#choice-hint').textContent=c.name+(locked?' · 경기 중에는 변경할 수 없어요.':' · 경기 시작 전에 골라주세요.');
- $('.profile h2').textContent=c.name;$('.profile p').textContent=c.description;portrait(skin(me()));
+ const members=room?.members??[];
+ const myChoice=members.find(m=>m.id===net.id)?.character??skin(me());
+ const occupied=new Set(members.filter(m=>m.id!==net.id).map(m=>m.character));
+ for(const b of document.querySelectorAll('.character-option')){
+   const id=Number(b.dataset.character),taken=occupied.has(id);
+   b.disabled=locked||choosing||taken;
+   b.setAttribute('aria-pressed',String(id===myChoice));
+   b.querySelector('small').textContent=taken?'다른 플레이어가 선택함':CHARACTERS[id].description;
+ }
+ const c=CHARACTERS[myChoice];$('#choice-hint').textContent=c.name+(locked?' · 경기 중에는 변경할 수 없어요.':' · 경기 시작 전에 골라주세요.');
+ $('.profile h2').textContent=c.name;$('.profile p').textContent=c.description;portrait(myChoice);
  $('.arena-bottom>span:first-child').innerHTML='● YOU <b>'+c.name+(net.token?' · P'+(me().id+1):'')+'</b>';
 }
 for(let id=0;id<4;id++){
  const b=document.createElement('button');b.type='button';b.className='character-option';b.dataset.character=id;b.setAttribute('aria-pressed','false');
  const icon=document.createElement('canvas');icon.width=96;icon.height=116;drawCharacter(icon.getContext('2d'),id,48,70,{scale:1.5});icon.setAttribute('aria-hidden','true');b.append(icon);
  const label=document.createElement('span');label.innerHTML='<b>'+CHARACTERS[id].name+'</b><small>'+CHARACTERS[id].description+'</small>';b.append(label);
- b.onclick=async()=>{if(g.state==='playing'||choosing)return;choosing=true;choiceUI();try{if(net.token){await net.request('character',{character:id});me().character=id;}selected=id;remember();if(!net.token)applySolo();}catch(e){$('#room-status').textContent=e.message;}finally{choosing=false;choiceUI();}};
+ b.onclick=async()=>{if(g.state==='playing'||choosing)return;choosing=true;choiceUI();try{if(net.token)await net.request('character',{character:id});selected=id;remember();if(!net.token)applySolo();}catch(e){$('#room-status').textContent=e.message;}finally{choosing=false;choiceUI();}};
  $('#character-options').append(b);
 }
 applySolo();choiceUI();
+const mapSelect=$('#map-select');
+for(const [id,map] of Object.entries(MAPS))mapSelect.add(new Option(map.name,id));
+function mapUI(){
+ const active=MAPS[g.mapId];
+ $('.canvas-wrap').style.backgroundColor=active.palette[7];
+ $('#arena-map').textContent=active.label;
+ if(choosingMap)return;
+ mapSelect.value=room?.mapId??soloMap;
+ mapSelect.disabled=g.state==='playing'||!!net.token&&room?.host!==net.id;
+}
+mapSelect.onchange=async()=>{
+ const id=mapSelect.value;
+ if(net.token){
+   choosingMap=true;mapSelect.disabled=true;
+   try{await net.request('map',{mapId:id});}
+   catch(e){$('#room-status').textContent=e.message;}
+   finally{choosingMap=false;}
+ }else{
+   soloMap=id;
+   if(g.state==='ready'){g.reset(soloMap);applySolo();positions.clear();effects.clear();}
+ }
+ mapUI();
+};
+mapUI();
 function tone(type){if(!sound)return;try{audio??=new AudioContext();audio.resume();const o=audio.createOscillator(),v=audio.createGain();o.connect(v);v.connect(audio.destination);o.frequency.setValueAtTime(type==='splash'?160:type==='item'?780:360,audio.currentTime);o.frequency.exponentialRampToValueAtTime(80,audio.currentTime+.15);v.gain.setValueAtTime(.045,audio.currentTime);v.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.18);o.start();o.stop(audio.currentTime+.19);}catch{}}
 let shuffleBuffer;
 function shuffle(){
@@ -45,7 +79,9 @@ function shuffle(){
 }
 function round(x,y,w,h,r,fill,stroke){ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();}}
 function circle(x,y,r,c){ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=c;ctx.fill();}
-function draw(){ctx.clearRect(0,0,780,660);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const X=x*S,Y=y*S,t=g.map[y][x];round(X+1,Y+1,58,58,5,(x+y)%2?'#e8edb9':'#e1e9ae');if(!t){ctx.fillStyle='#b9d69d';ctx.fillRect(X+13,Y+44,3,5);ctx.fillRect(X+17,Y+42,3,7);if((x*7+y*3)%13===0){circle(X+42,Y+17,3,'#fffbed');circle(X+42,Y+17,1,'#e9bc65');}}if(t===1){round(X+3,Y+9,54,48,10,'#638c62');round(X+3,Y+3,54,47,10,'#94bb7c');round(X+8,Y+5,44,17,7,'#adc88e');ctx.fillStyle='#779f69';ctx.fillRect(X+29,Y+27,2,15);}if(t===2){round(X+5,Y+9,50,47,7,'#b4814c');round(X+5,Y+4,50,45,6,'#e0b876','#bc955b');round(X+11,Y+10,38,31,3,'#eaca8c','#cda463');ctx.strokeStyle='#c29a61';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(X+12,Y+12);ctx.lineTo(X+48,Y+40);ctx.moveTo(X+48,Y+12);ctx.lineTo(X+12,Y+40);ctx.stroke();}}
+function draw(){
+ const [floor,lightFloor,grass,wallShadow,wall,wallTop,wallDetail]=MAPS[g.mapId].palette;
+ ctx.clearRect(0,0,780,660);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const X=x*S,Y=y*S,t=g.map[y][x];round(X+1,Y+1,58,58,5,(x+y)%2?lightFloor:floor);if(!t){ctx.fillStyle=grass;ctx.fillRect(X+13,Y+44,3,5);ctx.fillRect(X+17,Y+42,3,7);if((x*7+y*3)%13===0){circle(X+42,Y+17,3,'#fffbed');circle(X+42,Y+17,1,'#e9bc65');}}if(t===1){round(X+3,Y+9,54,48,10,wallShadow);round(X+3,Y+3,54,47,10,wall);round(X+8,Y+5,44,17,7,wallTop);ctx.fillStyle=wallDetail;ctx.fillRect(X+29,Y+27,2,15);}if(t===2){round(X+5,Y+9,50,47,7,'#b4814c');round(X+5,Y+4,50,45,6,'#e0b876','#bc955b');round(X+11,Y+10,38,31,3,'#eaca8c','#cda463');ctx.strokeStyle='#c29a61';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(X+12,Y+12);ctx.lineTo(X+48,Y+40);ctx.moveTo(X+48,Y+12);ctx.lineTo(X+12,Y+40);ctx.stroke();}}
  for(const i of g.items){const x=i.x*S+30,y=i.y*S+30;round(x-18,y-18,36,36,10,['#e7faff','#ffeaf1','#fff1c5'][i.type],'#ffffff');ctx.fillStyle=['#49accd','#e58aa5','#dbab32'][i.type];ctx.font='bold 28px sans-serif';ctx.textAlign='center';ctx.fillText(['●','✦','ϟ'][i.type],x,y+10);}
  for(const b of g.bombs){const x=b.x*S+30,y=b.y*S+33,r=19+Math.sin((g.time-b.at)*10)*1.6;ctx.fillStyle='#305b5425';ctx.beginPath();ctx.ellipse(x,y+19,21,7,0,0,7);ctx.fill();const grad=ctx.createRadialGradient(x-7,y-9,1,x,y,r);grad.addColorStop(0,'#bcf4ff');grad.addColorStop(.4,'#65d8f0');grad.addColorStop(1,b.at-g.time<.7?'#408edb':'#24aaca');circle(x,y,r,grad);circle(x-7,y-9,5,'#ffffffaa');round(x-4,y-25,8,7,3,'#268cb0');}
  for(const f of g.flames){const x=f.x*S,y=f.y*S;ctx.globalAlpha=Math.min(1,(f.until-g.time)*4);round(x+2,y+12,56,36,15,'#60d5f3bb');round(x+12,y+2,36,56,15,'#72e4f4bb');circle(x+20,y+21,5,'#d3fcff');circle(x+43,y+38,3,'white');ctx.globalAlpha=1;}
@@ -72,12 +108,24 @@ function draw(){ctx.clearRect(0,0,780,660);for(let y=0;y<H;y++)for(let x=0;x<W;x
    drawCharacter(ctx,skin(p),x,y,{phase:v.phase,moving,dx:v.dx,dy:v.dy,reduced,alpha:p.ghost>g.time?.6:1});
    if(net.token){ctx.fillStyle=p.id===me().id?'#217b64':'#5b6a67';ctx.font='bold 10px sans-serif';ctx.textAlign='center';ctx.fillText('P'+(p.id+1),x,y-50);}
    if(p.id===me().id){ctx.fillStyle='#247d6a';ctx.beginPath();ctx.moveTo(x-5,y-47);ctx.lineTo(x+5,y-47);ctx.lineTo(x,y-41);ctx.fill();}
-   if(p.trapped){circle(x,y-6,32,'#99e9fa77');ctx.strokeStyle='#e1ffff';ctx.lineWidth=3;ctx.beginPath();ctx.arc(x,y-6,32,0,7);ctx.stroke();ctx.fillStyle='#215b73';ctx.font='bold 12px sans-serif';ctx.textAlign='center';ctx.fillText(p.id===me().id?`SPACE ${p.taps}/6`:'갇힘!',x,y-44);}
+   if(p.trapped){
+     circle(x,y-6,32,'#99e9fa77');ctx.strokeStyle='#e1ffff';ctx.lineWidth=3;ctx.beginPath();ctx.arc(x,y-6,32,0,7);ctx.stroke();
+     ctx.fillStyle='#215b73';ctx.font='bold 12px sans-serif';ctx.textAlign='center';
+     const hint=p.id!==me().id?'갇힘!':p.escapes>=ESCAPE_LIMIT?'탈출 횟수 소진':`SPACE ${p.taps}/${ESCAPE_TAPS}`;
+     ctx.fillText(hint,x,y-44);
+   }
  }
 
 }
-function ui(){const p=me();$('#timer').textContent=`${String(Math.floor(Math.ceil(g.left)/60)).padStart(2,'0')}:${String(Math.ceil(g.left%60)%60).padStart(2,'0')}`;$('#alive').textContent=g.players.filter(p=>p.alive).length+' PLAYERS';for(const [id,val]of [['capacity',p.capacity],['range',p.range],['speed',p.speed]])$('#'+id).innerHTML=String(val).padStart(2,'0')+' <small>/ '+(id==='range'?'08':'05')+'</small>';}
-function start(){if(net.token){net.request('start').catch(e=>$('#room-status').textContent=e.message);return;}g.start();applySolo();choiceUI();positions.clear();effects.clear();paused=false;keys.clear();$('#pause').textContent='일시정지 Ⅱ';$('#overlay').hidden=true;canvas.focus();ui();}
+function ui(){const p=me();$('#timer').textContent=`${String(Math.floor(Math.ceil(g.left)/60)).padStart(2,'0')}:${String(Math.ceil(g.left%60)%60).padStart(2,'0')}`;$('#alive').textContent=g.players.filter(p=>p.alive).length+' PLAYERS';for(const [id,val]of [['capacity',p.capacity],['range',p.range],['speed',p.speed]])$('#'+id).innerHTML=String(val).padStart(2,'0')+' <small>/ '+(id==='range'?'08':'05')+'</small>';
+ const remaining=ESCAPE_LIMIT-p.escapes;
+ const escapes=`남은 탈출 횟수 ${remaining}회`;
+ if($('#escape-status').textContent!==escapes)$('#escape-status').textContent=escapes;
+ const touch=$('.mobile-controls .primary');
+ const touchLabel=p.alive&&p.trapped&&remaining>0?'탈출 ↗':'물풍선 ●';
+ if(touch.textContent!==touchLabel)touch.textContent=touchLabel;
+}
+function start(){if(choosingMap||choosing)return;if(net.token){net.request('start').catch(e=>$('#room-status').textContent=e.message);return;}g.start(soloMap);applySolo();choiceUI();mapUI();positions.clear();effects.clear();paused=false;keys.clear();$('#pause').textContent='일시정지 Ⅱ';$('#overlay').hidden=true;canvas.focus();ui();}
 function pause(){if(net.token)return;if(g.state!=='playing')return;paused=!paused;keys.clear();$('#pause').textContent=paused?'계속하기 ▷':'일시정지 Ⅱ';$('#overlay').hidden=!paused;if(paused){$('#overlay-title').textContent='잠깐 쉬어가요';$('#overlay-copy').textContent='준비되면 다시 정원으로 돌아오세요.';$('#start').innerHTML='계속하기 <span>▷</span>';}}
 $('#start').onclick=()=>{if(paused)pause();else start();};$('#restart').onclick=start;$('#pause').onclick=pause;$('#sound').onclick=()=>{sound=!sound;$('#sound').textContent='사운드 '+(sound?'ON':'OFF');$('#sound').setAttribute('aria-pressed',sound);if(sound)tone('item');};
 function down(key,repeat=false){if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','w','a','s','d'].includes(key)&&!repeat){keys.delete(key);keys.add(key);syncDirection();}if(key===' '&&!repeat&&!paused)(net.token?net.input(direction(),true):g.place(me()));if(key==='p'&&!repeat)pause();}
@@ -92,15 +140,16 @@ function result(){
  $('#overlay').hidden=false;$('#overlay-title').textContent=won?'정원의 챔피언!':'다시 한 번, 팡!';
  $('#overlay-copy').textContent=winner!==null?names[skin(g.players[winner])]+'의 승리! 다음 한 판에 도전하세요.':g.left===0?'시간 종료! 무승부예요.':'물방울에서 탈출하지 못했어요. 다시 도전해요!';
  $('#start').innerHTML=net.token?'다음 경기 시작 ↻':'다시 도전 ↻';
- $('#start').disabled=!!net.token&&room?.host!==net.id;choiceUI();
+ $('#start').disabled=!!net.token&&room?.host!==net.id;choiceUI();mapUI();
 }
 function receive(data){
- const was=g.state;room=data;
+ const was=g.state,previousMap=g.mapId;room=data;
  const {game}=data;Object.assign(g,game);paused=false;
  $('#room-status').textContent=`방 ${data.code} · ${data.members.length}/4명 · `+(data.phase==='lobby'?'방장이 시작하면 빈자리는 봇이 채워요.':data.phase==='ended'?'경기 종료 · 방장이 다음 경기를 시작할 수 있어요.':me().alive?'대결 중!':'탈락했어요. 남은 경기를 관전 중이에요.');
  $('.online').textContent='● ROOM '+data.code;$('.intro-note small').textContent=`플레이어 ${data.members.length}명 · 봇 ${4-data.members.length}명 · 3분 서바이벌`;
  $('#restart').disabled=data.phase==='playing'||data.host!==net.id;
- selected=skin(me());remember();choiceUI();
+ choiceUI();mapUI();
+ if(previousMap!==g.mapId)positions.clear();
  if(was!==game.state){positions.clear();effects.clear();keys.clear();lastDir='';if(game.state==='playing')canvas.focus();}
  if(data.phase==='lobby'){
    $('#overlay').hidden=false;$('#overlay-title').textContent='방 '+data.code;$('#overlay-copy').textContent=`${data.members.length}명 입장 · 빈자리는 봇이 함께해요. 방 코드를 친구에게 알려주세요.`;
@@ -111,13 +160,13 @@ function receive(data){
 }
 async function enter(code){
  $('#create-room').disabled=true;$('#join-form button').disabled=true;
- try{await net.join(code,selected);$('#leave-room').hidden=false;$('#join-form').hidden=true;$('#create-room').hidden=true;$('#pause').disabled=true;$('#restart').textContent='다음 경기 ↻';keys.clear();positions.clear();effects.clear();}
+ try{await net.join(code,selected,soloMap);mapUI();$('#leave-room').hidden=false;$('#join-form').hidden=true;$('#create-room').hidden=true;$('#pause').disabled=true;$('#restart').textContent='다음 경기 ↻';keys.clear();positions.clear();effects.clear();}
  catch(e){$('#room-status').textContent=e.message;}
  finally{$('#create-room').disabled=false;$('#join-form button').disabled=false;}
 }
 $('#create-room').onclick=()=>enter();$('#join-form').onsubmit=e=>{e.preventDefault();enter($('#room-code').value);};
 $('#leave-room').onclick=async()=>{
- await net.leave();room=null;keys.clear();positions.clear();effects.clear();g.multiplayer=false;g.humans=undefined;g.reset();applySolo();choiceUI();paused=false;
+ await net.leave();room=null;keys.clear();positions.clear();effects.clear();g.multiplayer=false;g.humans=undefined;g.reset(soloMap);applySolo();mapUI();paused=false;
  $('#room-status').textContent='방 코드를 공유하고 최대 4명이 함께해요.';$('.online').textContent='● SOLO ARCADE';$('.intro-note small').textContent='나와 봇 3명 · 3분 서바이벌';
  $('#leave-room').hidden=true;$('#join-form').hidden=false;$('#create-room').hidden=false;$('#pause').disabled=false;$('#pause').textContent='일시정지 Ⅱ';$('#restart').textContent='새 게임 ↻';$('#restart').disabled=false;
  choiceUI();

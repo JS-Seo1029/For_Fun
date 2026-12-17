@@ -1,9 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { Game } from './engine.js';
+import { DEFAULT_MAP, validMap } from './maps.js';
 
 const code = () => randomBytes(3).toString('hex').toUpperCase();
-const snapshot = game => Object.fromEntries(['time','left','state','map','players','bombs','flames','items','winner','events'].map(k => [k,game[k]]));
+const snapshot = game => Object.fromEntries(['time','left','state','mapId','map','players','bombs','flames','items','winner','events'].map(k => [k,game[k]]));
+const characters = [0,1,2,3];
+const freeCharacters = room => characters.filter(id=>!room.members.some(member=>member.character===id));
+
+function assignCharacters(room) {
+  const available=freeCharacters(room);
+  for(const player of room.game.players){
+    const member=room.members.find(m=>m.id===player.id);
+    if(member){player.character=member.character;continue;}
+    const preferred=available.indexOf(player.id);
+    player.character=available.splice(Math.max(0,preferred),1)[0];
+  }
+}
 
 export function multiplayer() {
   const rooms = new Map();
@@ -15,7 +28,7 @@ export function multiplayer() {
     return null;
   };
   function send(room) {
-    const data = JSON.stringify({code:room.code,host:room.host,phase:room.phase,members:room.members.map(m=>({id:m.id,character:m.character})),game:snapshot(room.game)});
+    const data = JSON.stringify({code:room.code,host:room.host,phase:room.phase,mapId:room.mapId,members:room.members.map(m=>({id:m.id,character:m.character})),game:snapshot(room.game)});
     for (const m of room.members) {
       if (m.stream && !m.stream.destroyed && m.stream.writableLength < 128_000) m.stream.write(`data: ${data}\n\n`);
     }
@@ -26,7 +39,11 @@ export function multiplayer() {
     room.members=room.members.filter(m=>m!==member);
     room.game.humans=new Set(room.members.map(m=>m.id));
     if (!room.members.length) rooms.delete(room.code);
-    else {room.host=room.members.some(m=>m.id===room.host)?room.host:room.members[0].id;send(room);}
+    else {
+      room.host=room.members.some(m=>m.id===room.host)?room.host:room.members[0].id;
+      if(room.phase==='lobby')assignCharacters(room);
+      send(room);
+    }
   }
   let previous=performance.now(),broadcast=0;
   const timer=setInterval(()=>{
@@ -66,16 +83,20 @@ export function multiplayer() {
       if(body.character!==undefined&&(!Number.isInteger(body.character)||body.character<0||body.character>3)){reply(400,{error:'캐릭터를 다시 선택해 주세요.'});return true;}
       let room;
       if(url.pathname==='/api/create') {
+        if(body.mapId!==undefined&&!validMap(body.mapId)){reply(400,{error:'맵을 다시 선택해 주세요.'});return true;}
         if(rooms.size>=100){reply(503,{error:'지금은 방이 가득 찼어요.'});return true;}
         let id;do{id=code();}while(rooms.has(id));
-        room={code:id,host:0,phase:'lobby',members:[],game:new Game()};room.game.multiplayer=true;rooms.set(id,room);
+        room={code:id,host:0,phase:'lobby',mapId:body.mapId??DEFAULT_MAP,members:[],game:new Game()};
+        room.game.reset(room.mapId);room.game.multiplayer=true;rooms.set(id,room);
       } else room=rooms.get(String(body.code||'').trim().toUpperCase());
       if(!room){reply(404,{error:'방 코드를 확인해 주세요.'});return true;}
       if(room.phase!=='lobby'){reply(409,{error:'진행 중인 방이에요. 다음 경기에 입장해 주세요.'});return true;}
       if(room.members.length>=4){reply(409,{error:'4명이 모두 입장했어요.'});return true;}
-      const id=[0,1,2,3].find(id=>!room.members.some(m=>m.id===id));
-      const member={id,character:body.character??id,token:randomBytes(24).toString('hex'),seen:Date.now(),dir:null,actions:0,window:Date.now()};
-      room.members.push(member);room.game.players[id].character=member.character;room.game.humans=new Set(room.members.map(m=>m.id));
+      const id=characters.find(id=>!room.members.some(m=>m.id===id));
+      const available=freeCharacters(room);
+      const preferred=body.character??id;
+      const member={id,character:available.includes(preferred)?preferred:available[0],token:randomBytes(24).toString('hex'),seen:Date.now(),dir:null,actions:0,window:Date.now()};
+      room.members.push(member);assignCharacters(room);room.game.humans=new Set(room.members.map(m=>m.id));
       reply(200,{token:member.token,id,code:room.code});send(room);return true;
     }
     const found=find(body.token);
@@ -94,12 +115,26 @@ export function multiplayer() {
       case '/api/character':
         if(room.phase==='playing'){reply(409,{error:'캐릭터는 경기 전후에 변경할 수 있어요.'});return true;}
         if(!Number.isInteger(body.character)||body.character<0||body.character>3){reply(400,{error:'캐릭터를 다시 선택해 주세요.'});return true;}
-        member.character=body.character;room.game.players[member.id].character=body.character;send(room);break;
+        if(room.members.some(m=>m!==member&&m.character===body.character)){reply(409,{error:'다른 플레이어가 선택한 캐릭터예요.'});return true;}
+        member.character=body.character;
+        if(room.phase==='lobby')assignCharacters(room);
+        send(room);break;
+      case '/api/map':
+        if(member.id!==room.host){reply(403,{error:'방장만 맵을 고를 수 있어요.'});return true;}
+        if(room.phase==='playing'){reply(409,{error:'맵은 경기 전후에 변경할 수 있어요.'});return true;}
+        if(!validMap(body.mapId)){reply(400,{error:'맵을 다시 선택해 주세요.'});return true;}
+        room.mapId=body.mapId;
+        if(room.phase==='lobby'){
+          room.game.reset(room.mapId);
+          assignCharacters(room);
+        }
+        send(room);break;
       case '/api/start':
         if(member.id!==room.host){reply(403,{error:'방장만 시작할 수 있어요.'});return true;}
         if(room.phase==='playing'){reply(409,{error:'아직 경기가 진행 중이에요.'});return true;}
-        room.game.start();room.game.multiplayer=true;room.game.humans=new Set(room.members.map(m=>m.id));
-        room.phase='playing';for(const m of room.members){m.dir=null;room.game.players[m.id].character=m.character;}break;
+        room.game.start(room.mapId);room.game.multiplayer=true;room.game.humans=new Set(room.members.map(m=>m.id));
+        room.phase='playing';for(const m of room.members){m.dir=null;m.fallback=null;}
+        assignCharacters(room);break;
       case '/api/leave':remove(room,member);reply(200,{ok:true});return true;
       default:reply(404,{error:'알 수 없는 요청'});return true;
     }

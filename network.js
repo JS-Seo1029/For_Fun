@@ -4,8 +4,8 @@ export class Network {
     const res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:this.token,...body}),signal:AbortSignal.timeout(5000)});
     const data=await res.json();if(!res.ok)throw Error(data.error||'서버 연결을 확인해 주세요.');return data;
   }
-  async join(code,character){
-    const data=await this.request(code?'join':'create',{code,character});this.token=data.token;this.id=data.id;this.code=data.code;
+  async join(code,character,mapId){
+    const data=await this.request(code?'join':'create',{code,character,mapId});this.token=data.token;this.id=data.id;this.code=data.code;
     this.source=new EventSource('/api/events?token='+encodeURIComponent(this.token));
     this.source.onmessage=e=>{this.onState(JSON.parse(e.data));};
     this.source.onerror=()=>{this.onError('연결을 다시 시도 중이에요…');};
