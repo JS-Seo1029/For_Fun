@@ -14,10 +14,16 @@ test('room lifecycle, auth, shared state, input, capacity and host migration',{t
  async function stream(token){const ac=new AbortController();const res=await fetch(base+'/api/events?token='+token,{signal:ac.signal});const reader=res.body.getReader();let pending='';return {close:()=>ac.abort(),async next(match=()=>true){for(;;){let i;while((i=pending.indexOf('\n\n'))>=0){const event=pending.slice(0,i);pending=pending.slice(i+2);if(event.startsWith('data: ')){const state=JSON.parse(event.slice(6));if(match(state))return state;}}const result=await reader.read();if(result.done)throw Error('stream ended');pending+=new TextDecoder().decode(result.value);}}};}
  assert.equal((await post('join',{code:'BADBAD'})).status,404);
  assert.equal((await post('create',{mapId:'unknown'})).status,400);
- const a=await post('create',{character:3,mapId:'pinwheel'}),b=await post('join',{code:a.code,character:3});assert.equal(a.id,0);assert.equal(b.id,1);
+ assert.equal((await post('create',{difficulty:'impossible'})).status,400);
+ const a=await post('create',{character:3,mapId:'pinwheel',difficulty:'easy'}),b=await post('join',{code:a.code,character:3});assert.equal(a.id,0);assert.equal(b.id,1);
  const sa=await stream(a.token),sb=await stream(b.token);t.after(()=>{sa.close();sb.close();});
  const lobby=await sa.next();assert.equal(lobby.members.length,2);assert.equal(lobby.game.players[0].character,3);assert.equal(lobby.game.players[1].character,0);
  assert.equal(lobby.game.mapId,'pinwheel');
+ assert.equal(lobby.game.difficulty,'easy');
+ assert.equal((await post('difficulty',{token:b.token,difficulty:'hard'})).status,403);
+ assert.equal((await post('difficulty',{token:a.token,difficulty:'impossible'})).status,400);
+ assert.equal((await post('difficulty',{token:a.token,difficulty:'hard'})).status,200);
+ await sb.next(s=>s.game.difficulty==='hard');
  assert.equal((await post('character',{token:b.token,character:3})).status,409);
  assert.equal((await post('character',{token:a.token,character:99})).status,400);
  assert.equal((await post('character',{token:b.token,character:2})).status,200);
@@ -30,7 +36,7 @@ test('room lifecycle, auth, shared state, input, capacity and host migration',{t
  const preview=await sb.next(s=>s.game.mapId==='pond');
  assert.equal(preview.mapId,'pond');assert.notDeepEqual(preview.game.map,lobby.game.map);
  assert.deepEqual(preview.game.map.map(row=>row.map(tile=>tile===1)),lobby.game.map.map(row=>row.map(tile=>tile===1)));
- assert.notDeepEqual(preview.game.items,lobby.game.items);
+ assert.deepEqual(preview.game.items,[]);
  const c=await post('join',{code:a.code}),d=await post('join',{code:a.code});assert.equal((await post('join',{code:a.code})).status,409);
  assert.equal((await post('input',{token:'invalid'})).status,401);
  assert.equal((await post('map',{token:a.token,mapId:'pinwheel'})).status,200);
@@ -38,7 +44,10 @@ test('room lifecycle, auth, shared state, input, capacity and host migration',{t
  const playing=await sa.next(s=>s.phase==='playing');assert.equal(playing.game.players.length,4);assert.equal(playing.game.players[0].character,1);assert.equal(playing.game.players[1].character,2);
  assert.equal(new Set(playing.game.players.map(p=>p.character)).size,4);
  assert.equal(playing.game.mapId,'pinwheel');assert(playing.game.players.every(p=>p.escapes===0&&p.mount===null));
- assert(playing.game.mountCrates.every(crate=>crate.type==='tank'));
+ assert.equal(playing.game.difficulty,'hard');
+ assert.equal((await post('difficulty',{token:a.token,difficulty:'easy'})).status,409);
+ assert.deepEqual(playing.game.items,[]);
+ assert(!Object.hasOwn(playing.game,'mountCrates')&&!Object.hasOwn(playing.game,'crateLoot'));
  assert.equal((await post('map',{token:a.token,mapId:'moonhouse'})).status,409);
  assert.equal((await post('character',{token:a.token,character:0})).status,409);
  assert.equal((await post('join',{code:a.code})).status,409);

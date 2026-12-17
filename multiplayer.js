@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { Game } from './engine.js';
+import { Game, validDifficulty } from './engine.js';
 import { DEFAULT_MAP, validMap } from './maps.js';
 
 const code = () => randomBytes(3).toString('hex').toUpperCase();
-const snapshot = game => Object.fromEntries(['time','left','state','mapId','map','players','bombs','flames','items','mountCrates','winner','events'].map(k => [k,game[k]]));
+const snapshot = game => Object.fromEntries(['time','left','state','mapId','difficulty','map','players','bombs','flames','items','winner','events'].map(k => [k,game[k]]));
 const characters = [0,1,2,3];
 const freeCharacters = room => characters.filter(id=>!room.members.some(member=>member.character===id));
 
@@ -84,10 +84,13 @@ export function multiplayer() {
       let room;
       if(url.pathname==='/api/create') {
         if(body.mapId!==undefined&&!validMap(body.mapId)){reply(400,{error:'맵을 다시 선택해 주세요.'});return true;}
+        if(body.difficulty!==undefined&&!validDifficulty(body.difficulty)){reply(400,{error:'봇 난이도를 다시 선택해 주세요.'});return true;}
         if(rooms.size>=100){reply(503,{error:'지금은 방이 가득 찼어요.'});return true;}
         let id;do{id=code();}while(rooms.has(id));
         room={code:id,host:0,phase:'lobby',mapId:body.mapId??DEFAULT_MAP,members:[],game:new Game()};
-        room.game.reset(room.mapId);room.game.multiplayer=true;rooms.set(id,room);
+        room.game.reset(room.mapId);
+        if(body.difficulty!==undefined)room.game.difficulty=body.difficulty;
+        room.game.multiplayer=true;rooms.set(id,room);
       } else room=rooms.get(String(body.code||'').trim().toUpperCase());
       if(!room){reply(404,{error:'방 코드를 확인해 주세요.'});return true;}
       if(room.phase!=='lobby'){reply(409,{error:'진행 중인 방이에요. 다음 경기에 입장해 주세요.'});return true;}
@@ -129,6 +132,11 @@ export function multiplayer() {
           assignCharacters(room);
         }
         send(room);break;
+      case '/api/difficulty':
+        if(member.id!==room.host){reply(403,{error:'방장만 봇 난이도를 고를 수 있어요.'});return true;}
+        if(room.phase==='playing'){reply(409,{error:'봇 난이도는 경기 전후에 변경할 수 있어요.'});return true;}
+        if(!validDifficulty(body.difficulty)){reply(400,{error:'봇 난이도를 다시 선택해 주세요.'});return true;}
+        room.game.difficulty=body.difficulty;send(room);break;
       case '/api/start':
         if(member.id!==room.host){reply(403,{error:'방장만 시작할 수 있어요.'});return true;}
         if(room.phase==='playing'){reply(409,{error:'아직 경기가 진행 중이에요.'});return true;}

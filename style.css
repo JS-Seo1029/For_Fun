@@ -12,3 +12,7 @@
 @media(max-width:850px){.map-picker{padding:14px 16px}}
 #map-feature{margin:7px 0 0;color:#365c4f;font-size:11px;line-height:1.55}
 .terrain-status{margin:0;padding:7px 12px;text-align:center;background:#eaf5f2;color:#315951;font-size:11px;font-weight:700}.terrain-status.warning{background:#f6ecfb;color:#644782}
+.map-guide{margin-top:8px;color:#365c4f;font-size:11px}.map-guide summary{cursor:pointer;font-weight:700}.map-guide dl{margin:8px 0 0;line-height:1.55}.map-guide dt{font-weight:700;margin-top:8px}.map-guide dd{margin:1px 0 0}
+#pause-new-map{width:100%;margin-top:10px;padding:9px 12px;border:1px solid #c8ded0;border-radius:9px;font-size:12px;font-weight:700;color:#275947}.overlay-card:has(#pause-new-map:not([hidden])) .hero-bubble{display:none}
+.match-settings{display:grid;gap:6px;min-width:0}.match-settings label{font-size:11px;margin-top:4px}
+#restart-dialog{width:min(390px,calc(100% - 36px));border:1px solid #dce6d5;border-radius:16px;padding:24px;background:#fffefa;color:#243d38}#restart-dialog::backdrop{background:#152e25a0}#restart-dialog h2{margin:0;font-size:19px}#restart-dialog p{margin:10px 0 18px;font-size:13px;line-height:1.6}.restart-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.restart-actions button[value="cancel"]{border:1px solid #cfddc8;border-radius:8px;padding:9px 14px}

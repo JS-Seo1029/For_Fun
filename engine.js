@@ -3,7 +3,13 @@ import {DEFAULT_MAP,MAPS,terrainAt,validMap} from './maps.js';
 export const W=13,H=11,DIRS=[[0,-1],[1,0],[0,1],[-1,0]];
 export const ESCAPE_LIMIT=2,ESCAPE_TAPS=6;
 export const DEFAULT_TRAP_DURATION=2;
-const PRESET_ITEMS={C:0,R:1,S:2};
+export const DEFAULT_DIFFICULTY='normal';
+export const BOT_DIFFICULTIES={
+ easy:{name:'쉬움',decisionDelay:.36,escapeInterval:0,escapeReaction:0,finishesRivals:false,anticipates:false},
+ normal:{name:'보통',decisionDelay:.09,escapeInterval:.19,escapeReaction:.34,finishesRivals:true,anticipates:false},
+ hard:{name:'어려움',decisionDelay:.05,escapeInterval:.14,escapeReaction:.22,finishesRivals:true,anticipates:true},
+};
+export const validDifficulty=id=>typeof id==='string'&&Object.hasOwn(BOT_DIFFICULTIES,id);
 export const MOUNTS={
  turtle:{name:'거북이',pace:1.4},
  tiger:{name:'호랑이',pace:.73},
@@ -11,29 +17,45 @@ export const MOUNTS={
 };
 export const moveInterval=p=>(.19-(p.speed-1)*.022)*(MOUNTS[p.mount]?.pace??1);
 const distance=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+const cellKey=(x,y)=>`${x},${y}`;
+export const waterActive=(flame,time)=>flame.until>time;
+
+function shuffle(values,random){
+ for(let i=values.length-1;i>0;i--){
+   const j=Math.floor(random()*(i+1));
+   [values[i],values[j]]=[values[j],values[i]];
+ }
+ return values;
+}
 
 export class Game {
- constructor(random=Math.random){this.random=random;this.reset();}
+ #crateLoot=new Map();
+ constructor(random=Math.random){this.random=random;this.difficulty=DEFAULT_DIFFICULTY;this.reset();}
  reset(mapId=this.mapId){
  this.mapId=validMap(mapId)?mapId:DEFAULT_MAP;
  this.time=0;this.left=180;this.state='ready';this.bombs=[];this.flames=[];this.items=[];this.events=[];this.winner=null;
- const {rows,tankOnly}=MAPS[this.mapId];
- this.map=Array.from({length:H},(_,y)=>Array.from({length:W},(_,x)=>{
-   if(x===0||y===0||x===W-1||y===H-1||x%2===0&&y%2===0)return 1;
-   const marker=rows?.[y][x];
-   if(!rows||marker==='+')return 2;
-   if(Object.hasOwn(PRESET_ITEMS,marker))this.items.push({x,y,type:PRESET_ITEMS[marker],safe:0});
-   return 0;
- }));
+ const {crateCount,tankOnly,openSideLanes}=MAPS[this.mapId];
+ this.map=Array.from({length:H},(_,y)=>Array.from({length:W},(_,x)=>
+   x===0||y===0||x===W-1||y===H-1||x%2===0&&y%2===0?1:0));
  this.players=[[1,1],[11,9],[11,1],[1,9]].map(([x,y],id)=>({id,character:id,x,y,px:x,py:y,alive:true,trapped:0,taps:0,escapes:0,eliminatedBy:null,capacity:1,range:2,speed:1,next:0,think:0,ghost:false,mount:null,facing:[0,y===1?1:-1]}));
- for(const p of this.players)for(const [dx,dy] of [[0,0],...DIRS])if(this.map[p.y+dy]?.[p.x+dx]!==1)this.map[p.y+dy][p.x+dx]=0;
- if(!rows)for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++)if(this.map[y][x]===2&&this.random()<.18)this.map[y][x]=0;
- const crates=this.map.flatMap((row,y)=>row.flatMap((tile,x)=>tile===2?[{x,y}]:[]));
- this.mountCrates=[];
+ const candidates=this.map.flatMap((row,y)=>row.flatMap((tile,x)=>{
+   const cell={x,y};
+   if(tile!==0||openSideLanes&&(x===1||x===W-2)||this.players.some(p=>distance(p,cell)<=1))return [];
+   return [cell];
+ }));
+ const crates=shuffle(candidates,this.random).slice(0,crateCount);
+ this.#crateLoot.clear();
+ for(const {x,y} of crates){
+   this.map[y][x]=2;
+   if(this.random()<.55)this.#crateLoot.set(cellKey(x,y),Math.floor(this.random()*3));
+ }
+ const mounts=tankOnly?['tank','tank','tank','tank']:shuffle(['turtle','turtle','tiger','tiger'],this.random);
+ const remaining=[...crates];
  for(const p of this.players){
-   crates.sort((a,b)=>distance(p,a)-distance(p,b));
-   const crate=crates.shift();
-   if(crate)this.mountCrates.push({...crate,type:tankOnly?'tank':p.id%2?'tiger':'turtle'});
+   const nearest=Math.min(...remaining.map(crate=>distance(p,crate)));
+   const index=remaining.findIndex(crate=>distance(p,crate)<=nearest+2);
+   const [crate]=remaining.splice(index,1);
+   if(crate)this.#crateLoot.set(cellKey(crate.x,crate.y),mounts[p.id]);
  }
  }
  start(mapId){this.reset(mapId);this.state='playing';}
@@ -41,8 +63,9 @@ export class Game {
  walkable(x,y){return this.map[y]?.[x]===0&&!this.bombAt(x,y,true);}
  move(p,dx,dy){
    if(this.state!=='playing'||!p.alive||p.trapped)return false;
-   if(p.facing[0]!==dx||p.facing[1]!==dy)p.facing=[dx,dy];
+   if(p.mount==='tank'&&(p.facing[0]!==dx||p.facing[1]!==dy))p.facing=[dx,dy];
    if(this.time<p.next||!this.walkable(p.x+dx,p.y+dy))return false;
+   if(p.facing[0]!==dx||p.facing[1]!==dy)p.facing=[dx,dy];
    p.x+=dx;p.y+=dy;this.collect(p);p.next=this.time+moveInterval(p);return true;
  }
  collect(p){
@@ -95,11 +118,8 @@ export class Game {
    const chain=this.bombAt(x,y,true);if(chain)this.explode(chain);
    if(this.map[y][x]===2){
      this.map[y][x]=0;
-     const index=this.mountCrates.findIndex(crate=>crate.x===x&&crate.y===y);
-     if(index>=0){
-       const [crate]=this.mountCrates.splice(index,1);
-       this.items.push({...crate,safe:this.time+duration+.03});
-     }else if(this.random()<.55)this.items.push({x,y,type:Math.floor(this.random()*3),safe:this.time+duration+.03});
+     const key=cellKey(x,y),type=this.#crateLoot.get(key);
+     if(this.#crateLoot.delete(key))this.items.push({x,y,type,safe:this.time+duration+.03});
    }
    else this.items=this.items.filter(i=>i.x!==x||i.y!==y||i.safe>this.time);
  }
@@ -111,24 +131,72 @@ export class Game {
    if(effect?.terrain==='rain'&&effect.warning)for(let x=1;x<W-1;x++)set.add(`${x},${effect.row}`);
    return set;
  }
- escape(p,danger){const q=[{x:p.x,y:p.y,path:[]}],seen=new Set([`${p.x},${p.y}`]);while(q.length){const c=q.shift();if(c.path.length&&!danger.has(`${c.x},${c.y}`))return c.path[0];for(const [dx,dy]of DIRS){const x=c.x+dx,y=c.y+dy,k=`${x},${y}`;if(this.walkable(x,y)&&!seen.has(k)){seen.add(k);q.push({x,y,path:[...c.path,[dx,dy]]});}}}return null;}
- bot(p){if(!p.alive||p.trapped||this.time<p.think)return;p.think=this.time+.14;const danger=this.danger();if(danger.has(`${p.x},${p.y}`)){const d=this.escape(p,danger);if(d)this.move(p,...d);return;}
- const nearBlock=DIRS.some(([dx,dy])=>this.map[p.y+dy]?.[p.x+dx]===2),nearEnemy=this.players.some(o=>o!==p&&o.alive&&(o.x===p.x&&Math.abs(o.y-p.y)<=p.range||o.y===p.y&&Math.abs(o.x-p.x)<=p.range));
- if((nearBlock||nearEnemy)&&this.bombs.filter(b=>b.owner===p.id).length<p.capacity){
-   const directions=p.mount==='tank'?[p.facing,...DIRS.filter(d=>d[0]!==p.facing[0]||d[1]!==p.facing[1])]:[p.facing];
-   for(const aim of directions){
-     const planned=this.plannedBomb(p,aim);
-     if(!planned)continue;
-     const hazards=new Set([...danger,...this.blast(planned).map(([x,y])=>`${x},${y}`)]);
-     const here=`${p.x},${p.y}`;
-     if(hazards.has(here)&&!this.escape(p,hazards))continue;
-     if(this.place(p,aim)){
-       if(hazards.has(here)){const d=this.escape(p,this.danger());if(d)this.move(p,...d);}
-       return;
+ route(p,danger,goal,crossDanger=false){
+   const queue=[{x:p.x,y:p.y,first:null}],seen=new Set([cellKey(p.x,p.y)]);
+   const burning=crossDanger?new Set(this.flames.map(f=>cellKey(f.x,f.y))):null;
+   for(const c of queue){
+     if(c.first&&goal(c))return c.first;
+     for(const dir of DIRS){
+       const [dx,dy]=dir,x=c.x+dx,y=c.y+dy,key=cellKey(x,y);
+       if(!this.walkable(x,y)||seen.has(key)||(burning??danger).has(key))continue;
+       seen.add(key);queue.push({x,y,first:c.first??dir});
      }
    }
+   return null;
  }
- const options=DIRS.filter(([dx,dy])=>this.walkable(p.x+dx,p.y+dy)&&!danger.has(`${p.x+dx},${p.y+dy}`));if(options.length){const target=this.players.find(o=>o.alive&&o.trapped)||(!p.mount&&this.items.find(i=>Object.hasOwn(MOUNTS,i.type)))||this.items.find(i=>!Object.hasOwn(MOUNTS,i.type))||this.players.find(o=>o.id===0&&o.alive)||{x:6,y:5};options.sort((a,b)=>(Math.abs(p.x+a[0]-target.x)+Math.abs(p.y+a[1]-target.y))-(Math.abs(p.x+b[0]-target.x)+Math.abs(p.y+b[1]-target.y)));this.move(p,...options[this.random()<.7?0:Math.floor(this.random()*options.length)]);}}
+ escape(p,danger){return this.route(p,danger,c=>!danger.has(cellKey(c.x,c.y)),true);}
+ bot(p){
+   if(!p.alive||this.time<p.think)return;
+   const rules=BOT_DIFFICULTIES[this.difficulty];
+   if(p.trapped){
+     if(!rules.escapeInterval||p.escapes>=ESCAPE_LIMIT)return;
+     p.think=this.time+rules.escapeInterval;
+     this.place(p);
+     return;
+   }
+   if(this.time<p.next)return;
+   p.think=this.time+rules.decisionDelay;
+   const danger=this.danger(),here=cellKey(p.x,p.y);
+   if(danger.has(here)){
+     const dir=this.escape(p,danger);
+     if(dir)this.move(p,...dir);
+     return;
+   }
+   const rivals=this.players.filter(other=>other!==p&&other.alive);
+   const trapped=rules.finishesRivals?rivals.filter(other=>other.trapped):[];
+   const finishing=trapped.length?this.route(p,danger,c=>trapped.some(other=>distance(c,other)===0)):null;
+   if(finishing){this.move(p,...finishing);return;}
+   let shot=null;
+   if(this.bombs.filter(b=>b.owner===p.id).length<p.capacity){
+     const directions=p.mount==='tank'?DIRS:[p.facing];
+     for(const aim of directions){
+       const planned=this.plannedBomb(p,aim);
+       if(!planned)continue;
+       const cells=this.blast(planned);
+       const blast=new Set(cells.map(([x,y])=>cellKey(x,y)));
+       const score=cells.filter(([x,y])=>this.map[y][x]===2).length
+         +rivals.reduce((total,other)=>{
+           if(other.trapped)return total;
+           if(blast.has(cellKey(other.x,other.y)))return total+3;
+           const [dx,dy]=other.facing,x=other.x+dx,y=other.y+dy;
+           return total+(rules.anticipates&&this.walkable(x,y)&&blast.has(cellKey(x,y))?2:0);
+         },0);
+       if(score<=(shot?.score??0))continue;
+       const away=blast.has(here)?this.escape(p,new Set([...danger,...blast])):null;
+       if(!blast.has(here)||away)shot={aim,away,score};
+     }
+   }
+   const wanted=this.items.filter(i=>!p.mount||!Object.hasOwn(MOUNTS,i.type));
+   const supplies=wanted.length?this.route(p,danger,c=>wanted.some(i=>distance(c,i)===0)):null;
+   if(shot&&(shot.score>=(rules.anticipates?2:3)||!supplies)&&this.place(p,shot.aim)){
+     if(shot.away)this.move(p,...shot.away);
+     return;
+   }
+   const direction=supplies
+     ??this.route(p,danger,c=>rivals.some(other=>distance(c,other)===0))
+     ??this.route(p,danger,c=>DIRS.some(([dx,dy])=>this.map[c.y+dy]?.[c.x+dx]===2));
+   if(direction)this.move(p,...direction);
+ }
  applyTerrain(previous){
    const interval=MAPS[this.mapId].interval;
    if(!interval)return;
@@ -138,10 +206,23 @@ export class Game {
    this.events.push(effect.terrain);
    if(effect.terrain==='current'){
      const [dx,dy]=effect.direction;
-     for(const p of this.players){
-       if(!p.alive||p.trapped||!this.walkable(p.x+dx,p.y+dy))continue;
-       p.x+=dx;p.y+=dy;this.collect(p);
+     const grounds=this.bombs.filter(b=>!(b.flight?.landsAt>this.time));
+     grounds.sort((a,b)=>(b.x-a.x)*dx+(b.y-a.y)*dy);
+     const shifted=new Map();
+     for(const bomb of grounds){
+       const x=bomb.x+dx,y=bomb.y+dy;
+       if(this.map[y]?.[x]!==0||this.bombAt(x,y))continue;
+       shifted.set(cellKey(bomb.x,bomb.y),bomb);
+       bomb.x=x;bomb.y=y;
      }
+     for(const p of this.players){
+       const x=p.x+dx,y=p.y+dy;
+       if(!p.alive||p.trapped||this.map[y]?.[x]!==0)continue;
+       const bomb=this.bombAt(x,y,true);
+       if(bomb&&bomb!==shifted.get(cellKey(p.x,p.y)))continue;
+       p.x=x;p.y=y;p.facing=effect.direction;this.collect(p);
+     }
+     for(const bomb of shifted.values())if(this.flames.some(f=>f.x===bomb.x&&f.y===bomb.y))this.explode(bomb);
      return;
    }
    for(let x=1;x<W-1;x++){
@@ -151,10 +232,17 @@ export class Game {
      const bomb=this.bombAt(x,y,true);if(bomb)this.explode(bomb);
    }
  }
+ hit(p){
+   if(!p.alive||p.trapped||p.ghost>this.time||!this.flames.some(f=>f.x===p.x&&f.y===p.y&&waterActive(f,this.time)))return;
+   if(p.mount){p.mount=null;this.protect(p);this.events.push('dismount');return;}
+   p.trapped=this.time+DEFAULT_TRAP_DURATION;p.taps=0;
+   p.think=this.time+BOT_DIFFICULTIES[this.difficulty].escapeReaction;
+   this.events.push('trap');
+ }
  tick(dt){
  if(this.state!=='playing')return;
  const previous=this.time;this.time+=dt;this.left=Math.max(0,180-this.time);
- this.flames=this.flames.filter(f=>f.until>this.time);
+ this.flames=this.flames.filter(f=>waterActive(f,this.time));
  for(const b of [...this.bombs]){
    const landed=b.flight&&previous<b.flight.landsAt&&this.time>=b.flight.landsAt;
    if(b.at<=this.time||landed&&this.flames.some(f=>f.x===b.x&&f.y===b.y))this.explode(b);
@@ -163,12 +251,10 @@ export class Game {
  for(const p of this.players){
    if(!p.alive)continue;
    if(p.trapped&&this.time>=p.trapped){p.alive=false;this.events.push('out');continue;}
-   if(!p.trapped&&!(p.ghost>this.time)&&this.flames.some(f=>f.x===p.x&&f.y===p.y)){
-     if(p.mount){p.mount=null;this.protect(p);this.events.push('dismount');continue;}
-     p.trapped=this.time+DEFAULT_TRAP_DURATION;p.taps=0;this.events.push('trap');
-   }
+   this.hit(p);
  }
  for(const p of this.players)if(this.humans ? !this.humans.has(p.id) : p.id)this.bot(p);
+ for(const p of this.players)this.hit(p);
  for(const target of this.players){
    if(!target.alive||!target.trapped)continue;
    const attacker=this.players.find(p=>p.alive&&!p.trapped&&distance(p,target)===0);
