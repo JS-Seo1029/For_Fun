@@ -306,7 +306,7 @@ function ui(){
  const touchLabel=p.alive&&p.trapped&&remaining>0?'탈출 ↗':p.mount==='tank'?'발사 ●':'물풍선 ●';
  if(touch.textContent!==touchLabel)touch.textContent=touchLabel;
 }
-const newMapButton=$('#pause-new-map');
+const pauseActions=$('#pause-actions');
 const restartDialog=$('#restart-dialog');
 function readySolo(){
  paused=false;clearKeys();positions.clear();effects.clear();
@@ -314,25 +314,33 @@ function readySolo(){
  $('#overlay').hidden=false;$('#overlay-title').textContent='준비됐나요?';
  $('#overlay-copy').textContent='맵을 고르고 새 경기를 시작하세요.';
  $('#pause').textContent='일시정지 Ⅱ';$('#start').disabled=false;$('#start').textContent='게임 시작 ↗';
- newMapButton.hidden=true;ui();
+ pauseActions.hidden=true;ui();
 }
-function start(){if(choosingMap||choosing||choosingDifficulty)return;if(net.token){net.request('start').catch(e=>$('#room-status').textContent=e.message);return;}g.difficulty=soloDifficulty;g.start(soloMap);applySolo();choiceUI();mapUI();difficultyUI();positions.clear();effects.clear();paused=false;clearKeys();$('#pause').textContent='일시정지 Ⅱ';$('#overlay').hidden=true;newMapButton.hidden=true;canvas.focus();ui();}
+function start(){if(choosingMap||choosing||choosingDifficulty)return;if(net.token){net.request('start').catch(e=>$('#room-status').textContent=e.message);return;}g.difficulty=soloDifficulty;g.start(soloMap);applySolo();choiceUI();mapUI();difficultyUI();positions.clear();effects.clear();paused=false;clearKeys();$('#pause').textContent='일시정지 Ⅱ';$('#overlay').hidden=true;pauseActions.hidden=true;canvas.focus();ui();}
 function pause(){
  if(net.token||g.state!=='playing')return;
  paused=!paused;clearKeys();$('#pause').textContent=paused?'계속하기 ▷':'일시정지 Ⅱ';
- $('#overlay').hidden=!paused;newMapButton.hidden=!paused;
+ $('#overlay').hidden=!paused;pauseActions.hidden=!paused;
  if(paused){
-   $('#overlay-title').textContent='잠깐 쉬어가요';$('#overlay-copy').textContent='이어서 하거나 맵을 골라 새로 시작할 수 있어요.';
+   $('#overlay-title').textContent='잠깐 쉬어가요';$('#overlay-copy').textContent='이어서 하기, 맵 변경, 경기 종료 중에서 골라주세요.';
    $('#start').textContent='계속하기 ▷';
  }else canvas.focus();
 }
-newMapButton.onclick=()=>{
+function confirmSoloExit(action){
  if(!paused||net.token)return;
+ const changeMap=action==='change',confirmButton=$('#confirm-match-exit');
+ $('#restart-description').textContent=changeMap?'진행 중인 싱글 경기가 종료되고 맵 선택으로 돌아갑니다.':'진행 중인 싱글 경기가 종료되고 준비 화면으로 돌아갑니다.';
+ confirmButton.textContent=changeMap?'경기 종료하고 맵 선택':'경기 그만하기';
+ confirmButton.value=action;
  restartDialog.returnValue='cancel';restartDialog.showModal();
-};
+}
+$('#pause-new-map').onclick=()=>confirmSoloExit('change');
+$('#pause-quit').onclick=()=>confirmSoloExit('quit');
 restartDialog.addEventListener('close',()=>{
- if(restartDialog.returnValue!=='change'||!paused||net.token)return;
- readySolo();mapSelect.focus();
+ const action=restartDialog.returnValue;
+ if(!paused||net.token||(action!=='change'&&action!=='quit'))return;
+ readySolo();
+ (action==='change'?mapSelect:$('#start')).focus();
 });
 $('#start').onclick=()=>{if(paused)pause();else start();};$('#restart').onclick=start;$('#pause').onclick=pause;$('#sound').onclick=()=>{sound=!sound;$('#sound').textContent='사운드 '+(sound?'ON':'OFF');$('#sound').setAttribute('aria-pressed',sound);if(sound)tone('item');};
 const directions={ArrowUp:[0,-1],w:[0,-1],ArrowDown:[0,1],s:[0,1],ArrowLeft:[-1,0],a:[-1,0],ArrowRight:[1,0],d:[1,0]};
@@ -409,7 +417,7 @@ function receive(data){
    mapUI();difficultyUI();
  }
  if(changedRound){
-   newMapButton.hidden=true;positions.clear();effects.clear();clearKeys();nextLocalStep=0;
+   pauseActions.hidden=true;positions.clear();effects.clear();clearKeys();nextLocalStep=0;
    if(game.state==='playing')canvas.focus();
  }
  if(data.phase==='lobby'&&(changedRound||changedMembers||changedHost)){

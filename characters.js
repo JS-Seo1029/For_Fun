@@ -109,26 +109,29 @@ export class WalkEffects {
   constructor(){this.particles=[];}
   emit(x,y,dx,dy,color,phase,local){
     const side=Math.sin(phase)>=0?1:-1;
-    this.particles.push({x:x-dx*16+dy*side*11,y:y+20-dy*24-dx*side*7,dx,dy,side,age:0,color,local});
+    this.particles.push({x:x-dx*21+dy*side*17,y:y+22-dy*24-dx*side*7,dx,dy,side,age:0,lifetime:local?.44:.36,color,local});
     if(this.particles.length>48)this.particles.shift();
   }
   draw(ctx,dt){
-    this.particles=this.particles.filter(p=>(p.age+=dt)<.28);
+    this.particles=this.particles.filter(p=>(p.age+=dt)<p.lifetime);
     ctx.save();ctx.lineCap='round';
     for(const p of this.particles){
-      const fade=1-p.age/.28,tail=5+44*p.age;
+      const fade=1-(p.age/p.lifetime)**2,tail=6+36*p.age;
       const x=p.x-p.dx*tail,y=p.y-p.dy*tail;
-      ctx.globalAlpha=fade*(p.local ? .9 : .52);
-      ctx.strokeStyle=p.local?'#24abc0':p.color;ctx.lineWidth=3;
+      ctx.globalAlpha=fade*(p.local?1:.72);
       ctx.beginPath();ctx.moveTo(x,y);ctx.quadraticCurveTo(
-        x-p.dx*7+p.dy*p.side*4,y-p.dy*7-p.dx*p.side*4,x-p.dx*16,y-p.dy*16);
+        x-p.dx*10+p.dy*p.side*7,y-p.dy*10-p.dx*p.side*7,x-p.dx*23,y-p.dy*23);
+      ctx.strokeStyle='#18566d';ctx.lineWidth=6;ctx.stroke();
+      ctx.strokeStyle=p.local?'#54d9ed':p.color;ctx.lineWidth=3.5;
       ctx.stroke();
-      ctx.strokeStyle='#f1fff9';ctx.lineWidth=1.4;
-      ctx.beginPath();ctx.moveTo(x+p.dy*3,y-p.dx*3);ctx.lineTo(x-p.dx*11+p.dy*3,y-p.dy*11-p.dx*3);ctx.stroke();
+      ctx.strokeStyle='#efffff';ctx.lineWidth=2;
+      ctx.beginPath();ctx.moveTo(x+p.dy*5,y-p.dx*5);ctx.lineTo(x-p.dx*14+p.dy*5,y-p.dy*14-p.dx*5);ctx.stroke();
       for(let i=0;i<3;i++){
-        const spread=p.side*(5+i*4+15*p.age),back=4+i*5;
-        ctx.fillStyle=i===0?'#f1fff9':i===1?'#42c7d7':p.color;
-        ctx.beginPath();ctx.ellipse(x-p.dx*back+p.dy*spread,y-p.dy*back-p.dx*spread-i,2.4-i*.45,1.35,0,0,Math.PI*2);ctx.fill();
+        const spread=p.side*(7+i*5+16*p.age),back=2+i*6;
+        ctx.fillStyle=i===0?'#efffff':i===1?'#63e5f5':p.color;
+        ctx.beginPath();
+        ctx.ellipse(x-p.dx*back+p.dy*spread,y-p.dy*back-p.dx*spread-i,4-i*.65,2.5-i*.3,0,0,Math.PI*2);
+        ctx.fill();ctx.strokeStyle='#18566d';ctx.lineWidth=1.2;ctx.stroke();
       }
     }
     ctx.restore();
