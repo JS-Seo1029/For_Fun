@@ -76,17 +76,61 @@ export function drawCharacter(ctx,id,x,y,{phase=0,moving=false,dx=0,dy=1,reduced
   ctx.restore();ctx.restore();
 }
 
+export class MovementTrack {
+  constructor(x,y){
+    this.x=x;this.y=y;this.targetX=x;this.targetY=y;this.points=[];
+    this.dx=0;this.dy=1;this.phase=0;this.dust=0;this.foot=.28;this.idle=0;
+  }
+  snap(x,y){
+    this.x=x;this.y=y;this.targetX=x;this.targetY=y;this.points.length=0;
+    this.phase=0;this.dust=0;this.foot=.28;this.idle=0;
+  }
+  aim(x,y){
+    const distance=Math.abs(x-this.targetX)+Math.abs(y-this.targetY);
+    if(!distance)return;
+    if(distance!==1||this.points.length>=2){this.snap(x,y);return;}
+    this.points.push({x,y});this.targetX=x;this.targetY=y;
+  }
+  advance(budget){
+    let traveled=0;
+    while(budget>0&&this.points.length){
+      const {x,y}=this.points[0],dx=x-this.x,dy=y-this.y;
+      const distance=Math.abs(dx)+Math.abs(dy),step=Math.min(budget,distance);
+      if(distance){this.dx=Math.sign(dx);this.dy=Math.sign(dy);}
+      this.x+=this.dx*step;this.y+=this.dy*step;
+      traveled+=step;budget-=step;
+      if(step===distance){this.x=x;this.y=y;this.points.shift();}
+    }
+    return traveled;
+  }
+}
+
 export class WalkEffects {
   constructor(){this.particles=[];}
-  emit(x,y,dx,dy,color,phase){
+  emit(x,y,dx,dy,color,phase,local){
     const side=Math.sin(phase)>=0?1:-1;
-    this.particles.push({x:x-dx*12+dy*side*7,y:y+21-dy*6-dx*side*7,dx:-dx*26,dy:-dy*20-9,life:.23,max:.23,color});
-    if(this.particles.length>64)this.particles.shift();
+    this.particles.push({x:x-dx*16+dy*side*11,y:y+20-dy*24-dx*side*7,dx,dy,side,age:0,color,local});
+    if(this.particles.length>48)this.particles.shift();
   }
   draw(ctx,dt){
-    this.particles=this.particles.filter(p=>(p.life-=dt)>0);
+    this.particles=this.particles.filter(p=>(p.age+=dt)<.28);
     ctx.save();ctx.lineCap='round';
-    for(const p of this.particles){p.x+=p.dx*dt;p.y+=p.dy*dt;ctx.globalAlpha=p.life/p.max*.55;ctx.strokeStyle=p.color;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x-p.dx*.14,p.y-p.dy*.14);ctx.stroke();ctx.strokeStyle='#ffffff';ctx.beginPath();ctx.ellipse(p.x+3,p.y+2,3+(1-p.life/p.max)*4,1.6,0,0,Math.PI*2);ctx.stroke();}
+    for(const p of this.particles){
+      const fade=1-p.age/.28,tail=5+44*p.age;
+      const x=p.x-p.dx*tail,y=p.y-p.dy*tail;
+      ctx.globalAlpha=fade*(p.local ? .9 : .52);
+      ctx.strokeStyle=p.local?'#24abc0':p.color;ctx.lineWidth=3;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.quadraticCurveTo(
+        x-p.dx*7+p.dy*p.side*4,y-p.dy*7-p.dx*p.side*4,x-p.dx*16,y-p.dy*16);
+      ctx.stroke();
+      ctx.strokeStyle='#f1fff9';ctx.lineWidth=1.4;
+      ctx.beginPath();ctx.moveTo(x+p.dy*3,y-p.dx*3);ctx.lineTo(x-p.dx*11+p.dy*3,y-p.dy*11-p.dx*3);ctx.stroke();
+      for(let i=0;i<3;i++){
+        const spread=p.side*(5+i*4+15*p.age),back=4+i*5;
+        ctx.fillStyle=i===0?'#f1fff9':i===1?'#42c7d7':p.color;
+        ctx.beginPath();ctx.ellipse(x-p.dx*back+p.dy*spread,y-p.dy*back-p.dx*spread-i,2.4-i*.45,1.35,0,0,Math.PI*2);ctx.fill();
+      }
+    }
     ctx.restore();
   }
   clear(){this.particles=[];}

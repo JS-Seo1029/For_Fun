@@ -4,6 +4,7 @@ import http from 'node:http';
 import {multiplayer} from '../multiplayer.js';
 import {Game} from '../engine.js';
 import {Network} from '../network.js';
+import {MovementTrack} from '../characters.js';
 
 test('room lifecycle, auth, shared state, input, capacity and host migration',{timeout:10000},async t=>{
  const multi=multiplayer();
@@ -120,6 +121,20 @@ test('online movement renders pending steps immediately and reconciles without m
  net.move(player,[0,1]);
  net.sync({round:2,phase:'playing',members:[{id:0,ack:0}]});
  assert.equal(net.pending.length,0);assert.equal(net.commandId,0);
+});
+
+test('display movement finishes the current lane before turning, and skips effects on a large correction',()=>{
+ const track=new MovementTrack(1,1);
+ track.aim(2,1);
+ assert.equal(track.advance(.5),.5);
+ track.aim(2,2);
+ assert.equal(track.advance(.25),.25);
+ assert.deepEqual([track.x,track.y],[1.75,1]);
+ assert.equal(track.advance(.5),.5);
+ assert.deepEqual([track.x,track.y,track.dx,track.dy],[2,1.25,0,1]);
+ track.aim(8,8);
+ assert.equal(track.advance(.5),0);
+ assert.deepEqual([track.x,track.y],[8,8]);
 });
 
 test('multiplayer continues after player zero loses; connected humans do not become bots',()=>{

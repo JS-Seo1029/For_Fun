@@ -1,8 +1,11 @@
 import {BOT_DIFFICULTIES,DEFAULT_DIFFICULTY,Game,W,H,ESCAPE_LIMIT,ESCAPE_TAPS,MOUNTS,moveInterval,waterActive} from './engine.js';
 import {Network} from './network.js';
-import {CHARACTERS,drawCharacter,WalkEffects} from './characters.js';
+import {CHARACTERS,drawCharacter,MovementTrack,WalkEffects} from './characters.js';
 import {DEFAULT_MAP,MAPS,terrainAt} from './maps.js';
 const canvas=document.querySelector('#game'),ctx=canvas.getContext('2d'),g=new Game(),S=60,colors=['#42cdb0','#f2a864','#ed87a9','#8c9fea'];
+const board=document.createElement('canvas');
+board.width=canvas.width;board.height=canvas.height;
+const boardCtx=board.getContext('2d');let paintedBoard='';
 const $=s=>document.querySelector(s);let keys=new Set(),paused=false,sound=false,audio,last=0,renderDt=.016;
 let room=null,positions=new Map(),tapDirection=null,nextLocalStep=0;
 const names=CHARACTERS.map(c=>c.name);
@@ -90,19 +93,34 @@ mapSelect.onchange=async()=>{
 };
 mapUI();difficultyUI();
 function tone(type){if(!sound)return;try{audio??=new AudioContext();audio.resume();const o=audio.createOscillator(),v=audio.createGain();o.connect(v);v.connect(audio.destination);o.frequency.setValueAtTime(type==='pop'?540:type==='splash'?160:type==='item'?780:360,audio.currentTime);o.frequency.exponentialRampToValueAtTime(80,audio.currentTime+.15);v.gain.setValueAtTime(.045,audio.currentTime);v.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.18);o.start();o.stop(audio.currentTime+.19);}catch{}}
-let shuffleBuffer;
-function shuffle(){
+let shuffleBuffer,lastShuffle=-Infinity;
+function shuffle(now){
  if(!sound)return;
  try{
-   audio??=new AudioContext();audio.resume();
-   if(!shuffleBuffer){shuffleBuffer=audio.createBuffer(1,Math.ceil(audio.sampleRate*.055),audio.sampleRate);const data=shuffleBuffer.getChannelData(0);for(let i=0;i<data.length;i++)data[i]=(Math.random()*2-1)*(1-i/data.length);}
+   if(now-lastShuffle<92)return;
+   lastShuffle=now;audio??=new AudioContext();
+   if(audio.state==='suspended')audio.resume();
+   if(!shuffleBuffer){
+     shuffleBuffer=audio.createBuffer(1,Math.ceil(audio.sampleRate*.085),audio.sampleRate);
+     const samples=shuffleBuffer.getChannelData(0);
+     for(let pulse=0;pulse<3;pulse++){
+       const offset=Math.floor(audio.sampleRate*pulse*.025),length=Math.floor(audio.sampleRate*.033);
+       for(let i=0;i<length&&offset+i<samples.length;i++){
+         const t=i/length,envelope=Math.min(1,t*12)*(1-t)**2;
+         samples[offset+i]+=(Math.random()*2-1)*envelope*(1-pulse*.17);
+       }
+     }
+   }
    const src=audio.createBufferSource(),filter=audio.createBiquadFilter(),gain=audio.createGain();
-   src.buffer=shuffleBuffer;filter.type='bandpass';filter.frequency.value=1800;filter.Q.value=.6;gain.gain.setValueAtTime(.025,audio.currentTime);gain.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.055);
+   const at=audio.currentTime;
+   src.buffer=shuffleBuffer;filter.type='bandpass';filter.Q.value=.75;
+   filter.frequency.setValueAtTime(2700,at);filter.frequency.exponentialRampToValueAtTime(1150,at+.085);
+   gain.gain.value=.054;
    src.connect(filter);filter.connect(gain);gain.connect(audio.destination);src.start();
  }catch{}
 }
-function round(x,y,w,h,r,fill,stroke){ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();}}
-function circle(x,y,r,c){ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=c;ctx.fill();}
+function round(x,y,w,h,r,fill,stroke,surface=ctx){surface.beginPath();surface.roundRect(x,y,w,h,r);surface.fillStyle=fill;surface.fill();if(stroke){surface.strokeStyle=stroke;surface.lineWidth=2;surface.stroke();}}
+function circle(x,y,r,c,surface=ctx){surface.beginPath();surface.arc(x,y,r,0,Math.PI*2);surface.fillStyle=c;surface.fill();}
 function drawMount(type,x,y,scale=1,dir=[1,0]){
  ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
  const [dx,dy]=dir;
@@ -161,9 +179,31 @@ function drawTerrain(effect){
    }
  }
 }
-function draw(){
+function drawBoard(){
+ const key=g.mapId+g.map.map(row=>row.join('')).join('');
+ if(key===paintedBoard)return;
+ paintedBoard=key;
+ const tile=(x,y,w,h,r,fill,stroke)=>round(x,y,w,h,r,fill,stroke,boardCtx);
  const [floor,lightFloor,grass,wallShadow,wall,wallTop,wallDetail]=MAPS[g.mapId].palette;
- ctx.clearRect(0,0,780,660);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const X=x*S,Y=y*S,t=g.map[y][x];round(X+1,Y+1,58,58,5,(x+y)%2?lightFloor:floor);if(!t){ctx.fillStyle=grass;ctx.fillRect(X+13,Y+44,3,5);ctx.fillRect(X+17,Y+42,3,7);if((x*7+y*3)%13===0){circle(X+42,Y+17,3,'#fffbed');circle(X+42,Y+17,1,'#e9bc65');}}if(t===1){round(X+3,Y+9,54,48,10,wallShadow);round(X+3,Y+3,54,47,10,wall);round(X+8,Y+5,44,17,7,wallTop);ctx.fillStyle=wallDetail;ctx.fillRect(X+29,Y+27,2,15);}if(t===2){round(X+5,Y+9,50,47,7,'#b4814c');round(X+5,Y+4,50,45,6,'#e0b876','#bc955b');round(X+11,Y+10,38,31,3,'#eaca8c','#cda463');ctx.strokeStyle='#c29a61';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(X+12,Y+12);ctx.lineTo(X+48,Y+40);ctx.moveTo(X+48,Y+12);ctx.lineTo(X+12,Y+40);ctx.stroke();}}
+ boardCtx.clearRect(0,0,board.width,board.height);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+   const X=x*S,Y=y*S,t=g.map[y][x];
+   tile(X+1,Y+1,58,58,5,(x+y)%2?lightFloor:floor);
+   if(t===0){
+     boardCtx.fillStyle=grass;boardCtx.fillRect(X+13,Y+44,3,5);boardCtx.fillRect(X+17,Y+42,3,7);
+     if((x*7+y*3)%13===0){circle(X+42,Y+17,3,'#fffbed',boardCtx);circle(X+42,Y+17,1,'#e9bc65',boardCtx);}
+   }else if(t===1){
+     tile(X+3,Y+9,54,48,10,wallShadow);tile(X+3,Y+3,54,47,10,wall);tile(X+8,Y+5,44,17,7,wallTop);
+     boardCtx.fillStyle=wallDetail;boardCtx.fillRect(X+29,Y+27,2,15);
+   }else{
+     tile(X+5,Y+9,50,47,7,'#b4814c');tile(X+5,Y+4,50,45,6,'#e0b876','#bc955b');tile(X+11,Y+10,38,31,3,'#eaca8c','#cda463');
+     boardCtx.strokeStyle='#c29a61';boardCtx.lineWidth=4;boardCtx.beginPath();
+     boardCtx.moveTo(X+12,Y+12);boardCtx.lineTo(X+48,Y+40);boardCtx.moveTo(X+48,Y+12);boardCtx.lineTo(X+12,Y+40);boardCtx.stroke();
+   }
+ }
+}
+function draw(){
+ drawBoard();ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(board,0,0);
  if(g.state==='playing')drawTerrain(terrainAt(g.mapId,g.time));
  for(const i of g.items){
    const x=i.x*S+30,y=i.y*S+30;
@@ -206,18 +246,17 @@ function draw(){
      }
      continue;
    }
-   const v=positions.get(p.id)||{x:p.x,y:p.y,phase:0,dx:0,dy:1,dust:0,foot:0};
-   const dx=p.x-v.x,dy=p.y-v.y,dist=Math.hypot(dx,dy),step=animDt/moveInterval(p);
-   const oldX=v.x,oldY=v.y;
-   if(dist>2){v.x=p.x;v.y=p.y;}
-   else if(dist<=step){v.x=p.x;v.y=p.y;}
-   else if(dist&&step){v.x+=dx/dist*step;v.y+=dy/dist*step;}
-   const traveled=Math.hypot(v.x-oldX,v.y-oldY),moving=active&&!p.trapped&&traveled>.0001&&dist<=2;
+   const v=positions.get(p.id)??new MovementTrack(p.x,p.y);
+   if(p.trapped||!active&&!paused)v.snap(p.x,p.y);
+   else if(active)v.aim(p.x,p.y);
+   const traveled=v.advance(animDt/moveInterval(p)*(v.points.length>1?1.18:1)),moving=traveled>.0001;
+   const local=p.id===player.id;
    if(moving){
-     v.dx=dx/dist;v.dy=dy/dist;v.phase+=traveled*Math.PI*2;v.dust+=traveled;v.foot+=traveled;
-     if(v.foot>=.5){if(p.id===me().id&&!p.mount)shuffle();v.foot%=.5;}
-     if(v.dust>=.28&&!reduced){effects.emit(v.x*S+30,v.y*S+30,v.dx,v.dy,CHARACTERS[skin(p)].color,v.phase);v.dust%=.28;}
-   }else if(active){v.phase=0;v.dust=0;v.foot=0;}
+     v.idle=0;v.phase+=traveled*Math.PI*2;v.dust+=traveled;v.foot+=traveled;
+     if(v.foot>=.62){if(local&&!p.mount)shuffle(last);v.foot%=.62;}
+     const spacing=local ? .25 : .42;
+     if(v.dust>=spacing){if(!reduced)effects.emit(v.x*S+30,v.y*S+30,v.dx,v.dy,CHARACTERS[skin(p)].color,v.phase,local);v.dust%=spacing;}
+   }else if(active&&(v.idle+=animDt)>.12){v.phase=0;v.dust=0;v.foot=.28;}
    positions.set(p.id,v);
    const x=v.x*S+30,y=v.y*S+30;
    if(p.mount)drawMount(p.mount,x,y+9,.86,p.facing);
@@ -341,7 +380,8 @@ function moveOnline(now){
  if(!g.walkable(predicted.x+dir[0],predicted.y+dir[1])){tapDirection=null;return;}
  if(net.move(predicted,dir)){
    tapDirection=null;
-   nextLocalStep=now+moveInterval(p)*1000;
+   const lateness=now-nextLocalStep;
+   nextLocalStep=now+moveInterval(p)*1000-(lateness<=24?lateness:0);
  }
 }
 function result(){
